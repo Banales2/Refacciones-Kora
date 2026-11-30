@@ -180,7 +180,6 @@ export function VehiculoForm({ initial, isPending, error, onSubmit, onCancel, lo
       // nadie lo pidiera. Si no traía ninguna, vacío se guarda como 0.
       kilometraje: (v, vals) =>
         isEdit && initial!.kilometraje != null && needsField(vals.tipo, 'km') && (v === '' || v === null) ? 'Requerido' :
-        v !== '' && v !== null && !Number.isInteger(Number(v)) ? 'Solo números enteros' :
         validarKm(v),
     },
   })
@@ -215,8 +214,9 @@ export function VehiculoForm({ initial, isPending, error, onSubmit, onCancel, lo
 
   const tipo = (isEdit ? initial!.tipo : form.values.tipo) as TipoVehiculo | ''
 
-  // Editar el vehículo es la única vía que puede bajar el kilometraje (el resto
-  // pasa por avanzarKilometraje en la API, que solo sube), así que se confirma.
+  // Editar el vehículo puede bajar el kilometraje (igual que un chequeo; el
+  // resto pasa por avanzarKilometraje en la API, que solo sube), así que se
+  // confirma.
   const [pendingVals, setPendingVals] = useState<FormVals | null>(null)
   const kmPrevio = isEdit && needsField(tipo, 'km') && initial!.kilometraje != null
     ? Number(initial!.kilometraje)
@@ -237,9 +237,16 @@ export function VehiculoForm({ initial, isPending, error, onSubmit, onCancel, lo
     // Vacío es "no lo capturaron" y se manda 0: una unidad sin lectura arranca
     // en cero. Al editar una que ya tenía lectura no llega vacío, porque ahí la
     // validación lo exige.
-    const km = vals.kilometraje === '' || vals.kilometraje === null
-      ? { kilometraje: 0 }
-      : { kilometraje: Number(vals.kilometraje) }
+    //
+    // Al editar, solo viaja si cambió: el odómetro lo mueven las recargas, los
+    // servicios y los chequeos mientras el formulario está abierto, y mandar el
+    // valor con el que se abrió lo regresaría sin que nadie lo pidiera (y sin
+    // pasar por la confirmación de baja, que compara contra ese mismo valor).
+    const kmCapturado = vals.kilometraje === '' || vals.kilometraje === null
+      ? 0
+      : Number(vals.kilometraje)
+    const kmSinCambio = isEdit && kmCapturado === Number(initial!.kilometraje ?? 0)
+    const km = kmSinCambio ? {} : { kilometraje: kmCapturado }
     // El seguro y el permiso solo viajan para los tipos que los llevan: si
     // alguien eligió una póliza y luego cambió el tipo a caja de trailer, el
     // valor sigue en el formulario pero no debe mandarse — la API lo rechaza.

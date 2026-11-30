@@ -133,21 +133,35 @@ function incidenciaDe(
  * cargado antes por error) y la unidad la adopta. Se avisa igual, porque un
  * odómetro que baja también puede ser la señal de que está desconectado o lo
  * alteraron, y eso lo revisa una persona.
+ *
+ * Eso vale solo si el chequeo es la lectura más reciente. Uno con fecha vieja
+ * (el de ayer que se quedó en papel, o la corrección de uno de la semana
+ * pasada) no puede bajar el odómetro si después ya hubo otra lectura: la
+ * regresaría a ese día. `posterior` lo dice (ver `hayLecturaPosterior`).
  */
 async function aplicarLectura(
-  vehiculoId: number, tipo: TipoVehiculo, lectura: number | null, kmActual: number | null
+  vehiculoId: number, tipo: TipoVehiculo, lectura: number | null, kmActual: number | null,
+  posterior: boolean,
 ): Promise<{ avisos: string[] }> {
   const avisos: string[] = []
   if (lectura == null) return { avisos }
 
   const etiqueta = lecturaDe(tipo)?.label ?? 'La lectura'
-  const retrocede = kmActual != null && lectura < kmActual
+  const menor = kmActual != null && lectura < kmActual
+  const retrocede = menor && !posterior
 
   if (TIPOS_CON_ODOMETRO.includes(tipo)) {
     if (retrocede) await vehiculosRepo.fijarKilometraje(vehiculoId, lectura)
     else           await vehiculosRepo.avanzarKilometraje(vehiculoId, lectura)
   }
 
+  if (menor && posterior) {
+    avisos.push(
+      `${etiqueta} capturado (${lectura.toLocaleString('es-MX')}) es menor que el registrado ` +
+      `(${kmActual!.toLocaleString('es-MX')}), pero la unidad ya tiene lecturas de días posteriores: ` +
+      'el odómetro no se tocó.'
+    )
+  }
   if (retrocede) {
     avisos.push(
       `${etiqueta} capturado (${lectura.toLocaleString('es-MX')}) es menor que el registrado ` +
@@ -462,7 +476,12 @@ export async function create(
   if (itemDesgaste) items.push(itemDesgaste)
 
   validarLectura(vehiculo.tipo, data.lectura ?? null)
-  validarBaja(vehiculo.tipo, data.lectura ?? null, vehiculo.kilometraje, data.confirmar_baja)
+  // Con lecturas posteriores, una menor no baja nada: no hay qué confirmar.
+  const posterior = data.lectura != null
+    && await vehiculosRepo.hayLecturaPosterior(vehiculoId, fecha)
+  if (!posterior) {
+    validarBaja(vehiculo.tipo, data.lectura ?? null, vehiculo.kilometraje, data.confirmar_baja)
+  }
 
   const chequeo = await repo.create({
     vehiculo_id:   vehiculoId,
@@ -485,7 +504,7 @@ export async function create(
   }, items, revisadoPor, desgaste)
 
   const { avisos } = await aplicarLectura(
-    vehiculoId, vehiculo.tipo, data.lectura ?? null, vehiculo.kilometraje
+    vehiculoId, vehiculo.tipo, data.lectura ?? null, vehiculo.kilometraje, posterior
   )
 
   avisos.push(...avisosDeIncidencias(chequeo))
@@ -558,12 +577,17 @@ export async function update(
       })()
     : undefined
 
+  // Corregir la lectura de un chequeo viejo no baja el odómetro si ya hubo
+  // lecturas después de ese día (ver `aplicarLectura`).
+  const posterior = data.lectura != null && data.lectura !== actual.lectura
+    && await vehiculosRepo.hayLecturaPosterior(actual.vehiculo_id, soloFecha(actual.fecha)!, id)
+
   if (data.lectura !== undefined) {
     validarLectura(vehiculo.tipo, data.lectura ?? null)
     // Solo si de verdad cambia: corregir la ubicación de un chequeo cuya lectura
     // ya estaba abajo no vuelve a preguntar, porque esa corrección no mueve el
     // odómetro (es la misma condición con la que se llama a `aplicarLectura`).
-    if (data.lectura !== actual.lectura) {
+    if (data.lectura !== actual.lectura && !posterior) {
       validarBaja(vehiculo.tipo, data.lectura ?? null, vehiculo.kilometraje, data.confirmar_baja)
     }
   }
@@ -607,7 +631,7 @@ export async function update(
   const avisos: string[] = []
   if (data.lectura != null && data.lectura !== actual.lectura) {
     const res = await aplicarLectura(
-      actual.vehiculo_id, vehiculo.tipo, data.lectura, vehiculo.kilometraje
+      actual.vehiculo_id, vehiculo.tipo, data.lectura, vehiculo.kilometraje, posterior
     )
     avisos.push(...res.avisos)
   }

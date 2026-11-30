@@ -47,6 +47,30 @@ export interface DatosVehiculo {
 /** Salto de odómetro entre dos cargas que ya no es creíble: es captura errónea. */
 const KM_ENTRE_CARGAS_MAX = 5_000
 
+/**
+ * Kilómetros recorridos sumando tramo a tramo, en orden de fecha (en empate, la
+ * menor primero). Los tramos que bajan —un reinicio de odómetro— o que saltan
+ * más de KM_ENTRE_CARGAS_MAX se descartan: mejor quedarse corto que inventar
+ * recorrido. Null con menos de dos lecturas o sin ningún tramo creíble. Espeja
+ * `recorrido` de costosService.
+ */
+function recorrido(lecturas: { fecha: string; km: number }[]): number | null {
+  if (lecturas.length < 2) return null
+  const o = lecturas
+    .map((l) => ({ fecha: l.fecha.slice(0, 10), km: Number(l.km) }))
+    .sort((x, y) => x.fecha.localeCompare(y.fecha) || x.km - y.km)
+  let km = 0
+  let tramos = 0
+  for (let i = 1; i < o.length; i++) {
+    const d = o[i].km - o[i - 1].km
+    if (d >= 0 && d <= KM_ENTRE_CARGAS_MAX) {
+      km += d
+      tramos += 1
+    }
+  }
+  return tramos > 0 ? km : null
+}
+
 function etiqueta(v: VehiculoRow): string {
   return `${v.marca} ${v.modelo} — ${v.serie}`
 }
@@ -94,8 +118,9 @@ function calcularConsumo(recargas: Recarga[]): Consumo {
     const extra = litrosEmergencia
     litrosEmergencia = 0
     if (r.vale_id == null) c.sinVale += 1
-    if (r.kilometraje == null) c.sinOdometro += 1
-    else if (previa?.kilometraje != null) {
+    // 0 es "no se tomó lectura", como en la API: ni cierra ni abre un tramo.
+    if (r.kilometraje == null || !(r.kilometraje > 0)) { c.sinOdometro += 1; continue }
+    if (previa?.kilometraje != null) {
       const delta = r.kilometraje - previa.kilometraje
       if (delta > 0 && delta <= KM_ENTRE_CARGAS_MAX && r.litros > 0) {
         c.kmMedidos    += delta
@@ -126,14 +151,16 @@ function resumir(d: DatosVehiculo): Resumen {
   const costoTotal = manoObra + piezas + consumo.costo
 
   // El recorrido histórico sale de todas las lecturas que hay del odómetro,
-  // vengan de una carga o de un servicio: es el rango que cubre el expediente.
+  // vengan de una carga o de un servicio, sumadas tramo a tramo en orden de
+  // fecha. No la mayor menos la menor: tras un reinicio de odómetro eso mezcla
+  // dos escalas (310,000 − 1,000), y un dígito de más inflaba todo. Un tramo
+  // que baja (el reinicio) o que salta más de lo creíble se descarta, igual que
+  // `recorrido` en el análisis de costos de la API.
   const lecturas = [
-    ...d.recargas.map((r) => r.kilometraje),
-    ...d.mantenimientos.map((m) => m.km_actual),
-  ].filter((k): k is number => k != null && k > 0)
-  const kmRecorridos = lecturas.length >= 2
-    ? Math.max(...lecturas) - Math.min(...lecturas)
-    : null
+    ...d.recargas.map((r) => ({ fecha: r.fecha, km: r.kilometraje })),
+    ...d.mantenimientos.map((m) => ({ fecha: m.fecha, km: m.km_actual })),
+  ].filter((l): l is { fecha: string; km: number } => !!l.fecha && l.km != null && Number(l.km) > 0)
+  const kmRecorridos = recorrido(lecturas)
 
   const fechas = d.mantenimientos.map((m) => m.fecha).filter((f): f is string => !!f).sort()
 

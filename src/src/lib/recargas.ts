@@ -38,7 +38,9 @@ export function calcularRendimientos(items: Recarga[]): Map<number, number | nul
       rend.set(r.id, null)
       continue
     }
-    if (r.kilometraje == null) {
+    // 0 es "no se tomó lectura", igual que en la API (`kilometraje > 0`): como
+    // referencia, el tramo siguiente se llevaría el odómetro completo.
+    if (r.kilometraje == null || !(Number(r.kilometraje) > 0)) {
       rend.set(r.id, null)
       continue
     }

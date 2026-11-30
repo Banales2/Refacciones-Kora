@@ -59,6 +59,14 @@ export async function update(id: number, data: repo.MantenimientoUpdate) {
 
   const updated = await repo.update(id, data)
   if (!updated) throw new NotFoundError('Mantenimiento')
+  // Corregir el km del servicio mueve el odómetro como lo movió registrarlo:
+  // si sube, avanza; si baja y era él quien lo tenía arriba, baja con él.
+  if (data.km_actual !== undefined && updated.fecha) {
+    // mssql entrega las columnas `date` como Date aunque el tipo diga string.
+    const f = updated.fecha as string | Date
+    const dia = f instanceof Date ? f.toISOString().slice(0, 10) : f.slice(0, 10)
+    await vehiculosRepo.ajustarPorCorreccion(actual.vehiculo_id, dia, actual.km_actual, data.km_actual)
+  }
   return updated
 }
 

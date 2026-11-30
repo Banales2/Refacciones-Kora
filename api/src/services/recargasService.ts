@@ -153,6 +153,13 @@ export async function update(
   const { litros: _l, costo: _c, producto: _p, ...cambios } = data
   const result = await repo.update(id, { ...cambios, tickets, producto })
   if (!result) throw new NotFoundError('Recarga')
+  // Corregir la lectura mueve el odómetro como lo movió registrarla: si sube,
+  // avanza; si baja y era ella la que lo tenía arriba, baja con ella.
+  if (data.kilometraje !== undefined) {
+    await vehiculosRepo.ajustarPorCorreccion(
+      actual.vehiculo_id, fechaNueva, actual.kilometraje, data.kilometraje,
+    )
+  }
   return result
 }
 

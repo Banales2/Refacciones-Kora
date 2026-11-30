@@ -402,6 +402,88 @@ export async function fijarKilometraje(vehiculoId: number, km: number): Promise<
     .query(`UPDATE ${tabla} SET kilometraje=@km WHERE vehiculo_id=@vid`)
 }
 
+/**
+ * Se corrigió a la baja una lectura (recarga, servicio) que había subido el
+ * odómetro: el dedazo de 1,000,000 que se quedaba para siempre. Solo lo baja si
+ * el odómetro sigue exactamente en la lectura vieja —es decir, fue ella quien
+ * lo puso ahí y nada lo ha movido desde—; si otra lectura ya lo movió, no se
+ * toca. Quien llama revisa antes que no haya lecturas posteriores.
+ */
+export async function corregirKilometraje(
+  vehiculoId: number, kmViejo: number, kmNuevo: number,
+): Promise<void> {
+  const tabla = await tablaKmDe(vehiculoId)
+  if (!tabla) return
+
+  const pool = await getPool()
+  await pool.request()
+    .input('vid',   sql.Int, vehiculoId)
+    .input('viejo', SQL_KM,  kmViejo)
+    .input('nuevo', SQL_KM,  kmNuevo)
+    .query(`UPDATE ${tabla} SET kilometraje=@nuevo WHERE vehiculo_id=@vid AND kilometraje=@viejo`)
+}
+
+/**
+ * Lo que le toca al odómetro cuando se corrige la lectura de una recarga o un
+ * servicio ya guardado (llamar DESPUÉS de guardar la corrección).
+ *
+ * - Si sube, el odómetro avanza, igual que al registrarla.
+ * - Si baja y fue esa lectura la que dejó el odómetro donde está (ver
+ *   `corregirKilometraje`), se baja con ella, salvo que la unidad ya tenga
+ *   lecturas de días posteriores: ahí el odómetro es de esas, no de ésta.
+ *
+ * Una lectura que se quita (0 o null) no mueve nada: no se sabe a qué regresar.
+ */
+export async function ajustarPorCorreccion(
+  vehiculoId: number, fecha: string,
+  kmViejo: number | null | undefined, kmNuevo: number | null | undefined,
+): Promise<void> {
+  const viejo = Number(kmViejo ?? 0)
+  const nuevo = Number(kmNuevo ?? 0)
+  if (!(nuevo > 0) || nuevo === viejo) return
+  if (nuevo > viejo) {
+    await avanzarKilometraje(vehiculoId, nuevo)
+    return
+  }
+  if (!(await hayLecturaPosterior(vehiculoId, fecha))) {
+    await corregirKilometraje(vehiculoId, viejo, nuevo)
+  }
+}
+
+/**
+ * Si la unidad tiene alguna lectura de odómetro de un día POSTERIOR a `fecha`
+ * —recarga, servicio, chequeo— o un reinicio después de ese día.
+ *
+ * Es lo que decide si una lectura vieja puede fijar el odómetro: el chequeo de
+ * ayer que se quedó en papel trae una lectura real, pero si hoy ya hubo una
+ * recarga más alta, fijarlo regresaría la unidad a ayer. Las del mismo día no
+ * cuentan: no se sabe en qué orden se tomaron, y ahí el chequeo sigue mandando.
+ */
+export async function hayLecturaPosterior(
+  vehiculoId: number, fecha: string, excluirChequeo?: number,
+): Promise<boolean> {
+  const pool = await getPool()
+  const r = await pool.request()
+    .input('vid',     sql.Int,  vehiculoId)
+    .input('fecha',   sql.Date, fecha)
+    .input('excluir', sql.Int,  excluirChequeo ?? null)
+    .query(`
+      SELECT CASE WHEN
+        EXISTS (SELECT 1 FROM recargas_combustible rc
+                WHERE rc.vehiculo_id = @vid AND rc.kilometraje > 0
+                  AND rc.archivado_en IS NULL AND CAST(rc.fecha AS date) > @fecha)
+        OR EXISTS (SELECT 1 FROM mantenimiento m
+                   WHERE m.vehiculo_id = @vid AND m.km_actual > 0
+                     AND CAST(m.fecha AS date) > @fecha)
+        OR EXISTS (SELECT 1 FROM chequeos ch
+                   WHERE ch.vehiculo_id = @vid AND ch.lectura IS NOT NULL
+                     AND ch.fecha > @fecha AND (@excluir IS NULL OR ch.id <> @excluir))
+        OR EXISTS (SELECT 1 FROM odometro_reinicios orr
+                   WHERE orr.vehiculo_id = @vid AND orr.fecha > @fecha)
+      THEN 1 ELSE 0 END AS hay`)
+  return r.recordset[0].hay === 1
+}
+
 // ---------------------------------------------------------------------------
 // Reinicios de odómetro
 // ---------------------------------------------------------------------------
