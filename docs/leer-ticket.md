@@ -10,6 +10,12 @@ dando de alta por `recarga-create`, con todas sus validaciones (km por fecha,
 vale libre, etc.). Si la lectura falla o no está configurada, el formulario
 funciona igual que antes y se teclea.
 
+La foto se elige (galería, cámara o archivo) o **se pega**: en WhatsApp Web,
+clic derecho → "Copiar imagen" y **Ctrl+V** con el formulario abierto, o el
+botón "Pegar" (sale solo en los navegadores que dejan leer el portapapeles).
+Si hay dos formularios abiertos, lo pegado va al de enfrente. Pegar texto en
+un campo sigue funcionando normal.
+
 ```
 foto ─► pantalla la reduce (1600 px, JPEG) ─► POST /api/recargas/leer-ticket
      ─► Claude lee el ticket ─► la API valida lo leído ─► llena el formulario

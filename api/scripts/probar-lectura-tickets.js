@@ -11,6 +11,12 @@
 // No reduce la foto como la pantalla: las de WhatsApp ya vienen chicas.
 const fs = require('fs')
 const path = require('path')
+
+// La clave puede venir del `.env` de la raíz del proyecto (ignorado por git):
+// Node no lo carga solo. Lo que ya esté en el entorno manda sobre el archivo.
+const ENV = path.join(__dirname, '..', '..', '.env')
+if (fs.existsSync(ENV)) process.loadEnvFile(ENV)
+
 const { leerTicket, SIN_CATALOGO } = require('../dist/src/services/lecturaTicketService')
 
 const TIPOS = { '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp' }
