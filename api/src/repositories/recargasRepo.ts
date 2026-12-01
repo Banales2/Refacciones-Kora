@@ -11,6 +11,18 @@ export interface Ticket {
   id:     number
   litros: number
   costo:  number
+  /** Número de despacho de la bomba (migración 082): casa exacto con la factura. */
+  despacho: string | null
+  /** Hora que imprime el ticket, "HH:MM". */
+  hora:     string | null
+}
+
+// Las columnas del ticket, con la hora ya como "HH:MM": mssql devuelve TIME
+// como un Date de 1970 y serializado saldría con fecha y zona.
+const COLS_TICKET = `t.id, t.litros, t.costo, t.despacho, CONVERT(char(5), t.hora, 108) AS hora`
+
+function aTicket(t: { id: number; litros: unknown; costo: unknown; despacho: string | null; hora: string | null }): Ticket {
+  return { id: t.id, litros: Number(t.litros), costo: Number(t.costo), despacho: t.despacho ?? null, hora: t.hora ?? null }
 }
 
 export interface RecargaConGasolinera {
@@ -97,14 +109,12 @@ async function conTickets<T extends { id: number; tickets: Ticket[] }>(
     const r = await pool.request()
       .input('ids', sql.NVarChar(sql.MAX), recargas.map((x) => x.id).join(','))
       .query(`
-        SELECT t.id, t.recarga_id, t.litros, t.costo
+        SELECT ${COLS_TICKET}, t.recarga_id
         FROM recargas_combustible_tickets t
         WHERE t.recarga_id IN (SELECT CAST(value AS INT) FROM STRING_SPLIT(@ids, ','))
         ORDER BY t.recarga_id, t.id`)
     for (const t of r.recordset) {
-      porRecarga.get(t.recarga_id)?.push({
-        id: t.id, litros: Number(t.litros), costo: Number(t.costo),
-      })
+      porRecarga.get(t.recarga_id)?.push(aTicket(t))
     }
   }
   return recargas.map((r) => ({ ...r, tickets: porRecarga.get(r.id) ?? [] }) as T)
@@ -186,8 +196,8 @@ export async function ticketsDe(recargaId: number): Promise<Ticket[]> {
   const pool = await getPool()
   const r = await pool.request()
     .input('id', sql.Int, recargaId)
-    .query('SELECT id, litros, costo FROM recargas_combustible_tickets WHERE recarga_id = @id ORDER BY id')
-  return r.recordset.map((t) => ({ id: t.id, litros: Number(t.litros), costo: Number(t.costo) }))
+    .query(`SELECT ${COLS_TICKET} FROM recargas_combustible_tickets t WHERE t.recarga_id = @id ORDER BY t.id`)
+  return r.recordset.map(aTicket)
 }
 
 /**
@@ -220,14 +230,22 @@ async function escribirTickets(
       .input('rid',    sql.Int, recargaId)
       .input('litros', sql.Decimal(10, 3), t.litros)
       .input('costo',  sql.Decimal(18, 2), t.costo)
+    // Despacho y hora: ausentes no se tocan (la PWA vieja no los manda y
+    // borrarlos al corregir los litros perdería lo que leyó la foto).
+    req.input('despacho', sql.NVarChar(30), t.despacho ?? null)
+    req.input('hora',     sql.VarChar(5),   t.hora ?? null)
     if (t.id !== undefined) {
+      const extra = [
+        t.despacho !== undefined ? 'despacho = @despacho' : null,
+        t.hora     !== undefined ? 'hora = CAST(@hora AS time(0))' : null,
+      ].filter(Boolean).map((x) => `, ${x}`).join('')
       await req.input('tid', sql.Int, t.id).query(`
-        UPDATE recargas_combustible_tickets SET litros = @litros, costo = @costo
+        UPDATE recargas_combustible_tickets SET litros = @litros, costo = @costo${extra}
         WHERE id = @tid AND recarga_id = @rid`)
     } else {
       await req.query(`
-        INSERT INTO recargas_combustible_tickets (recarga_id, litros, costo)
-        VALUES (@rid, @litros, @costo)`)
+        INSERT INTO recargas_combustible_tickets (recarga_id, litros, costo, despacho, hora)
+        VALUES (@rid, @litros, @costo, @despacho, CAST(@hora AS time(0)))`)
     }
   }
 
@@ -301,7 +319,7 @@ export async function create(
       `)
     const nueva = r.recordset[0].id as number
     // Sin ids: al registrar todos son nuevos, diga lo que diga el cuerpo.
-    await escribirTickets(tx, nueva, data.tickets.map(({ litros, costo }) => ({ litros, costo })))
+    await escribirTickets(tx, nueva, data.tickets.map(({ litros, costo, despacho, hora }) => ({ litros, costo, despacho, hora })))
     return nueva
   })
   return findById(id) as Promise<RecargaConGasolinera>

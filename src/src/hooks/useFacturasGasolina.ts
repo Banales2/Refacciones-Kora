@@ -58,6 +58,8 @@ export interface RenglonFactura {
   cantidad:       number
   /** Como lo imprime el papel: en combustible, sin IVA. */
   importe:        number
+  /** El despacho de la bomba, del XML. Null si se capturó a mano. */
+  despacho:       string | null
   /** Con su IVA: lo comparable con el costo del ticket, que se pagó con IVA. */
   importe_con_iva: number
   /** El IVA del renglón no viene en el papel: se repartió o salió de la tasa. */
@@ -73,8 +75,8 @@ export interface RenglonFactura {
   vale_folio:     string | null
   /** Lo que el sistema propone para un renglón todavía sin casar. */
   sugerido_ticket_id: number | null
-  /** Litros exactos, o el mismo importe con IVA y litros casi iguales. */
-  sugerido_por:   'cantidad' | 'importe' | null
+  /** El mismo despacho de la bomba, litros exactos, o el mismo importe con IVA y litros casi iguales. */
+  sugerido_por:   'despacho' | 'cantidad' | 'importe' | null
   /**
    * Tickets idénticos a este renglón registrados con otra gasolinera: casi
    * seguro la recarga se capturó en la estación equivocada. Solo se avisa.

@@ -597,6 +597,7 @@ function CuadreFactura({
                 : 0
               const otrosLitros = ticket && Math.round(ticket.litros * 1000) !== Math.round(r.cantidad * 1000)
               const porImporte = r.sugerido_por === 'importe' && elegida === r.sugerido_ticket_id
+              const porDespacho = r.sugerido_por === 'despacho' && elegida === r.sugerido_ticket_id
 
               return (
                 <Table.Tr key={r.id}>
@@ -693,6 +694,13 @@ function CuadreFactura({
                       <Badge size="xs" variant="light" color="blue" mt={2}>
                         Propuesto por importe con IVA
                       </Badge>
+                    )}
+                    {porDespacho && (
+                      <Tooltip label={`El renglón y el ticket traen el mismo número de despacho de la bomba${r.despacho ? ` (${r.despacho})` : ''}`}>
+                        <Badge size="xs" variant="light" color="teal" mt={2}>
+                          Mismo despacho
+                        </Badge>
+                      </Tooltip>
                     )}
                     {ticket && otrosLitros && (
                       <Text size="xs" c="orange.7" mt={2}>

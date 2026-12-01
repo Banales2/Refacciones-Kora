@@ -40,6 +40,19 @@ const ticket = z.object({
   id: z.coerce.number().int().positive().optional(),
   litros,
   costo,
+  // Lo que imprime la bomba y la factura no trae (migración 082). Opcionales:
+  // salen de leer la foto del ticket o se teclean. Ausente al corregir = no se
+  // toca lo guardado (la PWA vieja no los manda); null = se borra.
+  despacho: z.preprocess(
+    (v) => (typeof v === 'string' && v.trim() === '' ? null : v),
+    z.string().trim().max(30, 'Máximo 30 caracteres')
+      .regex(/^[A-Za-z0-9-]+$/, 'Solo letras, números y guiones')
+      .nullable().optional(),
+  ),
+  hora: z.preprocess(
+    (v) => (v === '' ? null : v),
+    z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Formato HH:MM').nullable().optional(),
+  ),
 })
 
 const tickets = z

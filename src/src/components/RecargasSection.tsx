@@ -10,7 +10,7 @@ import { useMemo, useState } from 'react'
 import type { ReactNode } from 'react'
 import {
   Stack, Group, Text, Table, Divider, Loader, Center, Alert, Button,
-  ActionIcon, Modal, Tooltip, NumberInput, Badge, Accordion, Radio,
+  ActionIcon, Modal, Tooltip, NumberInput, Badge, Accordion, Radio, TextInput,
 } from '@mantine/core'
 import { useForm } from '@mantine/form'
 import { IconAlertTriangle, IconArchive, IconPencil, IconPlus, IconX } from '@tabler/icons-react'
@@ -18,7 +18,8 @@ import { ArchivarRecargaModal, RecargasArchivadasPanel } from './RecargasArchiva
 import {
   useRecargas, useCreateRecarga, useCreateRecargaEmergencia, useUpdateRecarga, TICKETS_MAX,
 } from '../hooks/useRecargas'
-import type { Recarga, RecargaEmergenciaPayload, RecargaPayload } from '../hooks/useRecargas'
+import type { LecturaTicket, Recarga, RecargaEmergenciaPayload, RecargaPayload } from '../hooks/useRecargas'
+import LeerTicketBoton from './LeerTicketBoton'
 import { useGasolineras } from '../hooks/useGasolineras'
 import { useConductores } from '../hooks/useConductores'
 import { useValesGasolina } from '../hooks/useValesGasolina'
@@ -88,7 +89,12 @@ type TicketFormValues = {
   id?:    number
   litros: number | string
   costo:  number | string
+  // Opcionales: salen de la foto del ticket o se teclean. Ver la migración 082.
+  despacho: string
+  hora:     string
 }
+
+const TICKET_VACIO: TicketFormValues = { litros: '', costo: '', despacho: '', hora: '' }
 
 type RecargaFormValues = {
   gasolinera_id: string
@@ -111,8 +117,11 @@ export function recargaAFormulario(r: Recarga): RecargaFormValues {
     vale_id:       r.vale_id != null ? String(r.vale_id) : '',
     fecha:  r.fecha.split('T')[0],
     tickets: r.tickets.length
-      ? r.tickets.map((t) => ({ id: t.id, litros: t.litros, costo: t.costo }))
-      : [{ litros: Number(r.litros), costo: Number(r.costo) }],
+      ? r.tickets.map((t) => ({
+          id: t.id, litros: t.litros, costo: t.costo,
+          despacho: t.despacho ?? '', hora: t.hora ?? '',
+        }))
+      : [{ ...TICKET_VACIO, litros: Number(r.litros), costo: Number(r.costo) }],
     kilometraje: r.kilometraje ?? '',
   }
 }
@@ -176,7 +185,7 @@ export function RecargaForm({
       conductor_id: vale ? String(vale.conductor_id) : '',
       vale_id:      vale ? String(vale.id) : '',
       fecha: hoy,
-      tickets: [{ litros: '', costo: '' }], kilometraje: '', producto: '',
+      tickets: [TICKET_VACIO], kilometraje: '', producto: '',
     },
     validate: {
       producto: (v) => (preguntaProducto && !esGasolina(v) ? 'Elige Magna o Premium' : null),
@@ -191,6 +200,8 @@ export function RecargaForm({
       tickets: {
         litros: (v) => (v === '' || Number(v) <= 0 ? 'Debe ser mayor a 0' : null),
         costo:  (v) => (v === '' || Number(v) < 0 ? 'No puede ser negativo' : null),
+        despacho: (v) => (v.trim() && !/^[A-Za-z0-9-]+$/.test(v.trim()) ? 'Solo letras, números y guiones' : null),
+        hora: (v) => (v && !/^([01]\d|2[0-3]):[0-5]\d$/.test(v) ? 'Formato HH:MM' : null),
       },
       kilometraje: (v) =>
         v === '' || Number(v) < 0 ? 'No puede ser negativo' :
@@ -238,11 +249,72 @@ export function RecargaForm({
         ...(t.id !== undefined ? { id: t.id } : {}),
         litros: Number(t.litros),
         costo:  Number(t.costo),
+        despacho: t.despacho.trim() || null,
+        hora:     t.hora || null,
       })),
       kilometraje: Number(v.kilometraje),
       ...(preguntaProducto && esGasolina(v.producto) ? { producto: v.producto } : {}),
       ...(vale && vale.vehiculo_id !== vehiculoId ? { corregir_vale: true } : {}),
     })
+  }
+
+  // ── Lo leído de la foto del ticket ──
+  //
+  // Solo LLENA: lo leído va a los campos y quien captura lo revisa contra el
+  // papel antes de guardar. Nunca pisa lo que ya se tecleó, salvo el ticket
+  // vacío que llena. Cada foto llena un ticket: el primero vacío, o uno nuevo
+  // (otro tanque del trailer) si ya están todos llenos y caben más.
+  const [lectura, setLectura] = useState<{ avisos: string[]; error: string | null; leidos: number } | null>(null)
+
+  function aplicarLectura(l: LecturaTicket) {
+    const vacio = (t: TicketFormValues) => t.litros === '' && t.costo === ''
+    let i = form.values.tickets.findIndex(vacio)
+    const avisos = [...l.avisos]
+    if (i === -1) {
+      if (form.values.tickets.length >= TICKETS_MAX) {
+        setLectura({ avisos: [], error: `Ya hay ${TICKETS_MAX} tickets capturados; quita uno para leer otro.`, leidos: 0 })
+        return
+      }
+      i = form.values.tickets.length
+      form.insertListItem('tickets', TICKET_VACIO)
+    }
+    if (l.litros != null)  form.setFieldValue(`tickets.${i}.litros`, l.litros)
+    if (l.importe != null) form.setFieldValue(`tickets.${i}.costo`, l.importe)
+    if (l.despacho)        form.setFieldValue(`tickets.${i}.despacho`, l.despacho)
+    if (l.hora)            form.setFieldValue(`tickets.${i}.hora`, l.hora)
+
+    // Lo de la recarga entera, solo si sigue vacío o en su valor de inicio.
+    if (l.fecha && initial === undefined && form.values.fecha === hoy) form.setFieldValue('fecha', l.fecha)
+    if (l.gasolinera_id != null && !form.values.gasolinera_id) {
+      form.setFieldValue('gasolinera_id', String(l.gasolinera_id))
+    } else if (l.gasolinera_id == null && l.estacion && !form.values.gasolinera_id) {
+      avisos.push(`Estación del ticket: ${l.estacion}. Elige la gasolinera.`)
+    }
+    if (preguntaProducto && l.producto && esGasolina(l.producto) && !form.values.producto) {
+      form.setFieldValue('producto', l.producto)
+    }
+    if (l.kilometraje != null && form.values.kilometraje === '') {
+      form.setFieldValue('kilometraje', l.kilometraje)
+    }
+    // El vale suele salir en la misma foto. Si aquí se elige (no viene ya
+    // elegido desde la flota) y sigue vacío, se busca entre los libres de la
+    // unidad por su número; a veces solo se ve el número, sin las letras.
+    if (!vale && !form.values.vale_id && l.vale_folio) {
+      const num = (f: string) => f.replace(/\D/g, '').replace(/^0+/, '')
+      const conLetras = /[A-Z]/.test(l.vale_folio)
+      const iguales = valesLibres.filter((v) => conLetras
+        ? v.folio.toUpperCase() === l.vale_folio
+        : num(v.folio) === num(l.vale_folio!))
+      if (iguales.length === 1) {
+        elegirVale(String(iguales[0].id))
+      } else {
+        avisos.push(iguales.length > 1
+          ? `En la foto sale el vale ${l.vale_folio}, pero hay varios con ese número: elígelo a mano.`
+          : `En la foto sale el vale ${l.vale_folio}, pero no está entre los vales libres de esta unidad.`)
+      }
+    }
+    const leidos = [l.litros, l.importe, l.despacho, l.hora, l.fecha].filter((x) => x != null).length
+    setLectura({ avisos, error: null, leidos })
   }
 
   function handleSubmit(v: RecargaFormValues) {
@@ -324,8 +396,31 @@ export function RecargaForm({
             gasolinera cobra cada ticket en su propio renglón de factura, así
             que se capturan tal como vienen y no ya sumados. */}
         <Stack gap={6}>
+          <Group justify="space-between" align="center">
+            <Text size="sm" fw={500}>{varios ? 'Tickets' : 'Ticket'}</Text>
+            <LeerTicketBoton
+              onLeido={aplicarLectura}
+              onError={(m) => setLectura({ avisos: [], error: m, leidos: 0 })}
+            />
+          </Group>
+          {lectura?.error && (
+            <Alert color="red" p="xs" withCloseButton onClose={() => setLectura(null)}>
+              <Text size="xs">{lectura.error}</Text>
+            </Alert>
+          )}
+          {lectura && !lectura.error && (
+            <Alert color={lectura.avisos.length ? 'yellow' : 'blue'} p="xs" withCloseButton onClose={() => setLectura(null)}>
+              <Text size="xs">
+                {lectura.leidos
+                  ? 'Se llenó con lo leído del ticket. Revísalo contra la foto antes de guardar.'
+                  : 'No se pudo leer nada útil de la foto. Captúralo a mano.'}
+              </Text>
+              {lectura.avisos.map((a, k) => <Text key={k} size="xs">• {a}</Text>)}
+            </Alert>
+          )}
           {tickets.map((_, i) => (
-            <Group key={i} gap="xs" align="flex-start" wrap="nowrap">
+            <Stack key={i} gap={4}>
+            <Group gap="xs" align="flex-start" wrap="nowrap">
               <NumberInput
                 label={varios ? `Litros · ticket ${i + 1}` : 'Litros'}
                 placeholder="0.000" required style={{ flex: 1 }}
@@ -350,12 +445,26 @@ export function RecargaForm({
                 </Tooltip>
               )}
             </Group>
+            {/* Opcionales. El despacho casa este ticket con su renglón de la
+                factura; la hora es la de la bomba. */}
+            <Group gap="xs" align="flex-start" wrap="nowrap" pr={varios ? 34 : 0}>
+              <TextInput
+                size="xs" label="No. de despacho" placeholder="Opcional" style={{ flex: 1 }}
+                maxLength={30}
+                {...form.getInputProps(`tickets.${i}.despacho`)}
+              />
+              <TextInput
+                size="xs" type="time" label="Hora" style={{ flex: 1 }}
+                {...form.getInputProps(`tickets.${i}.hora`)}
+              />
+            </Group>
+            </Stack>
           ))}
           <Group justify="space-between">
             {tickets.length < TICKETS_MAX ? (
               <Button
                 variant="subtle" size="compact-xs" leftSection={<IconPlus size={12} />}
-                onClick={() => form.insertListItem('tickets', { litros: '', costo: '' })}
+                onClick={() => form.insertListItem('tickets', TICKET_VACIO)}
               >
                 Agregar ticket (otro tanque)
               </Button>

@@ -70,6 +70,8 @@ export interface RenglonFactura {
   cantidad: number
   /** Como lo imprime el papel: en combustible, sin IVA. */
   importe: number
+  /** El despacho de la bomba, de `NoIdentificacion` del XML. */
+  despacho: string | null
   /**
    * El renglón con su IVA: lo que de verdad cobra, y lo único comparable con
    * el costo del ticket, que es lo que se pagó en la bomba. Ver `CON_IVA_SQL`.
@@ -115,6 +117,8 @@ export interface TicketCandidato {
   fecha: string
   litros: number
   costo: number
+  /** Número de despacho de la bomba, si se capturó (migración 082). */
+  despacho: string | null
   vehiculo: string
   conductor: string
   vale_folio: string | null
@@ -474,7 +478,7 @@ export async function renglones(facturaId: number): Promise<RenglonFactura[]> {
   const r = await pool.request()
     .input('id', sql.Int, facturaId)
     .query(`
-      SELECT fr.id, fr.descripcion, fr.cantidad, fr.importe,
+      SELECT fr.id, fr.descripcion, fr.cantidad, fr.importe, fr.despacho,
              ${CON_IVA_SQL} AS importe_con_iva,
              CAST(CASE WHEN fr.iva IS NULL AND (f.iva IS NOT NULL OR f.tasa_iva IS NOT NULL)
                        THEN 1 ELSE 0 END AS BIT) AS iva_estimado,
@@ -523,7 +527,7 @@ export async function candidatas(facturaId: number): Promise<TicketCandidato[]> 
     .query(`
       SELECT t.id, t.recarga_id, t.ticket_n, t.tickets,
              CONVERT(char(10), rc.fecha, 23) AS fecha,
-             t.litros, t.costo,
+             t.litros, t.costo, t.despacho,
              CONCAT(mo.marca, ' ', mo.nombre, ' — ', v.numero_serie) AS vehiculo,
              co.nombre AS conductor, vg.folio AS vale_folio,
              CASE WHEN rc.fecha > f.fecha THEN DATEDIFF(day, f.fecha, rc.fecha) ELSE 0 END
@@ -538,7 +542,7 @@ export async function candidatas(facturaId: number): Promise<TicketCandidato[]> 
       -- El número se cuenta antes del filtro: "ticket 2 de 3" no cambia
       -- porque el 1 ya lo cobre otra factura.
       FROM (
-        SELECT id, recarga_id, litros, costo, desde_factura_id,
+        SELECT id, recarga_id, litros, costo, desde_factura_id, despacho,
                ROW_NUMBER() OVER (PARTITION BY recarga_id ORDER BY id) AS ticket_n,
                COUNT(*) OVER (PARTITION BY recarga_id) AS tickets
         FROM recargas_combustible_tickets
@@ -1183,14 +1187,17 @@ export async function registrarDesdeFactura(
                 @kilometraje, @producto, @capturado_por, @fid)`)
     const recargaId = r.recordset[0].id as number
 
+    // El despacho se copia del renglón: es el mismo número de la bomba.
     const t = await tx.request()
-      .input('rid',    sql.Int, recargaId)
-      .input('litros', sql.Decimal(10, 3), d.litros)
-      .input('costo',  sql.Decimal(18, 2), d.costo)
+      .input('rid',     sql.Int, recargaId)
+      .input('litros',  sql.Decimal(10, 3), d.litros)
+      .input('costo',   sql.Decimal(18, 2), d.costo)
+      .input('renglon', sql.Int, d.renglonId)
       .query(`
-        INSERT INTO recargas_combustible_tickets (recarga_id, litros, costo)
+        INSERT INTO recargas_combustible_tickets (recarga_id, litros, costo, despacho)
         OUTPUT INSERTED.id
-        VALUES (@rid, @litros, @costo)`)
+        VALUES (@rid, @litros, @costo,
+                (SELECT despacho FROM facturas_gasolina_renglones WHERE id = @renglon))`)
     const ticketId = t.recordset[0].id as number
 
     await tx.request()
@@ -1362,10 +1369,12 @@ export async function agregarTicketDesdeFactura(
       .input('litros', sql.Decimal(10, 3), d.litros)
       .input('costo',  sql.Decimal(18, 2), d.costo)
       .input('fid',    sql.Int, facturaId)
+      .input('renglon', sql.Int, d.renglonId)
       .query(`
-        INSERT INTO recargas_combustible_tickets (recarga_id, litros, costo, desde_factura_id)
+        INSERT INTO recargas_combustible_tickets (recarga_id, litros, costo, desde_factura_id, despacho)
         OUTPUT INSERTED.id
-        VALUES (@cid, @litros, @costo, @fid)`)
+        VALUES (@cid, @litros, @costo, @fid,
+                (SELECT despacho FROM facturas_gasolina_renglones WHERE id = @renglon))`)
     const ticketId = t.recordset[0].id as number
 
     await tx.request()

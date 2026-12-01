@@ -12,6 +12,10 @@ export interface TicketRecarga {
   id:     number
   litros: number
   costo:  number
+  // Lo que imprime la bomba y la factura no trae (migración 082). El despacho
+  // casa exacto con el renglón de la factura. Null en lo capturado antes.
+  despacho: string | null
+  hora:     string | null
 }
 
 export interface Recarga {
@@ -63,7 +67,8 @@ export interface RecargaPayload {
   fecha:         string
   // `id` solo al editar uno que ya existía: si ya casó con una factura tiene
   // que conservarlo.
-  tickets:       { id?: number; litros: number; costo: number }[]
+  // `despacho` y `hora` ausentes no se tocan al corregir; null los borra.
+  tickets:       { id?: number; litros: number; costo: number; despacho?: string | null; hora?: string | null }[]
   kilometraje:   number
   // Solo en las unidades de gasolina; en las de Diesel lo pone la API.
   producto?:     Gasolina
@@ -224,5 +229,37 @@ export function useRestaurarRecarga() {
   return useMutation({
     mutationFn: (id: number) => api.post<{ data: Recarga }>(`/recargas/${id}/restaurar`, {}),
     onSuccess: () => invalidarTrasArchivar(qc),
+  })
+}
+
+// ── Leer la foto del ticket ─────────────────────────────────────────────────
+
+/** Lo que la API leyó del ticket. Cada campo puede venir null: no se distinguió. */
+export interface LecturaTicket {
+  fecha:         string | null
+  hora:          string | null
+  litros:        number | null
+  importe:       number | null
+  producto:      'Diesel' | Gasolina | null
+  despacho:      string | null
+  kilometraje:   number | null
+  placas:        string | null
+  /** Folio del vale si salió en la foto: "SV-0020", o solo "0095" si estaba tapado. */
+  vale_folio:    string | null
+  estacion:      string | null
+  permiso_cre:   string | null
+  gasolinera_id: number | null
+  avisos:        string[]
+}
+
+/**
+ * Manda la foto (ya reducida, en base64 sin el prefijo `data:`) a leer. No
+ * guarda nada: solo devuelve con qué llenar el formulario.
+ */
+export function useLeerTicket() {
+  return useMutation({
+    mutationFn: (img: { imagen: string; media_type: string }) =>
+      // El modelo tarda unos segundos; el tope normal de 30 s queda justo.
+      api.post<{ data: LecturaTicket }>('/recargas/leer-ticket', img, 90_000).then((r) => r.data),
   })
 }
