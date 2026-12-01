@@ -25,6 +25,18 @@ chofer ─► WhatsApp ─► Meta ─► POST /api/whatsapp/webhook
   de **su última foto pendiente de las últimas 48 h**. Se guarda en
   `correccion`, aparte de lo leído; en la bandeja sale "Corregido por el chofer:
   Km: 205803 → 205830". Escribir el vale lo liga.
+- **Kilometraje aparte**: muchos tickets traen el km en 0 (el despachador no
+  lo tecleó). Un km en ceros cuenta como "no viene", y el lector lo busca en el
+  vale. Si tampoco está, el bot lo pide. El chofer lo manda como **foto del
+  tablero** (el lector la reconoce: `contenido = tablero`, odómetro total, nunca
+  el TRIP) o como **texto** ("km 205830"):
+  - Si mandó un ticket en las últimas 6 horas, se le pone a ese.
+  - Si no (lo mandó antes que el ticket), se guarda y se le pone al siguiente
+    ticket que mande en 6 horas, si ese ticket no trae km. Vive en memoria: si
+    la API se reinicia en medio, se pierde y el bot lo vuelve a pedir.
+  - En la oficina, una foto del tablero en la bandeja no se guarda (no es una
+    carga): avisa el km para capturarlo al revisar. En el formulario de
+    recarga, "Leer foto" con el tablero llena el km.
 - **Saludo o pregunta**: contesta cómo usarlo.
 - **Teléfono desconocido**: contesta que pida en la oficina que lo den de alta.
   No se guarda nada.

@@ -20,6 +20,20 @@ import { type Alcance, soloDeSucursal } from '../shared/alcance'
  * validaciones. La bandeja no se salta nada; solo guarda lo leído.
  */
 
+/**
+ * La foto era solo del tablero: el chofer la manda aparte para dar el km
+ * (el ticket lo traía en 0, o no lo traía). No es una captura: es un dato para
+ * otra. El bot de WhatsApp la atrapa y se la pone a la foto de su ticket; en
+ * la oficina, el km se captura al revisar la recarga.
+ */
+export class FotoDeTablero extends ValidationError {
+  constructor(public km: number | null) {
+    super(km != null
+      ? `Es la foto del tablero (${km.toLocaleString('es-MX')} km). El km se captura al revisar la recarga de ese ticket.`
+      : 'Es la foto del tablero, pero no se alcanzó a leer el odómetro.')
+  }
+}
+
 /** Lee la foto y la deja en la bandeja; intenta ligarla a su vale de una vez. */
 export async function crearDesdeFoto(
   imagenBase64: string, mediaType: MediaType,
@@ -36,6 +50,7 @@ export async function crearDesdeFoto(
       : `Esta foto ya se registró en la recarga ${previa.recarga_id}.`)
   }
   const lectura = await leerTicket(imagenBase64, mediaType)
+  if (lectura.contenido === 'tablero') throw new FotoDeTablero(lectura.kilometraje)
   const id = await repo.create({
     creadoPor:   quien.creadoPor,
     origen:      quien.origen ?? 'app',

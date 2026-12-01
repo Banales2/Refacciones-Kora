@@ -237,7 +237,9 @@ export function useRestaurarRecarga() {
 /** Lo que la API leyó del ticket. Cada campo puede venir null: no se distinguió. */
 export interface LecturaTicket {
   /** Qué traía la foto: el ticket de la bomba, el vale de la empresa, o los dos. */
-  contenido:     'ticket' | 'vale' | 'ambos'
+  // `tablero`: solo el odómetro, mandado aparte para dar el km. En el
+  // formulario de recarga llena el kilometraje y nada más.
+  contenido:     'ticket' | 'vale' | 'ambos' | 'tablero'
   /** Tickets de bomba distintos en la foto; solo se lee uno (con más, viene un aviso). */
   tickets_en_foto: number
   fecha:         string | null

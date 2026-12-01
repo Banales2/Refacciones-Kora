@@ -9,6 +9,7 @@ import { anthropic, modelo, MEDIA_TYPES, type MediaType } from './lecturaTicketS
 import { lecturaEfectiva } from './capturasAlertas'
 import { telefonoMx } from '../shared/telefono'
 import { ConflictError, ValidationError, AppError } from '../shared/errors'
+import { FotoDeTablero } from './capturasService'
 import { fechaMexico } from '../shared/fechaMexico'
 
 /**
@@ -134,6 +135,45 @@ export async function procesarAviso(cuerpo: unknown): Promise<void> {
   }
 }
 
+// ── Kilometraje que llega aparte ────────────────────────────────────────────
+//
+// Muchos tickets traen el km en 0 (el despachador no lo tecleó) y el chofer lo
+// manda aparte: la foto del tablero o un texto, antes o después del ticket.
+//
+// - Después: va al ticket que mandó en las últimas HORAS_KM_SUELTO horas.
+// - Antes (o sin ticket reciente): se guarda y se le pone al siguiente ticket
+//   que mande en ese plazo. Vive en memoria: si la API se reinicia en medio,
+//   se pierde, y el chofer recibe la foto del ticket sin km y se le vuelve a
+//   pedir.
+const HORAS_KM_SUELTO = 6
+const kmEnEspera = new Map<string, { km: number; expira: number }>()
+
+function tomarKmEnEspera(tel: string): number | null {
+  const k = kmEnEspera.get(tel)
+  kmEnEspera.delete(tel)
+  return k && k.expira > Date.now() ? k.km : null
+}
+
+/** El ticket reciente al que se refiere un km suelto, o null. */
+function deLasUltimasHoras(c: Captura | null): Captura | null {
+  if (!c) return null
+  const hace = (Date.now() - new Date(c.creado_en).getTime()) / 3_600_000
+  return hace <= HORAS_KM_SUELTO ? c : null
+}
+
+/** Pone el km al ticket reciente, o lo guarda para el siguiente. Devuelve la respuesta. */
+async function aplicarKmSuelto(tel: string, km: number): Promise<string> {
+  const reciente = deLasUltimasHoras(await capturasRepo.findUltimaDeTelefono(tel))
+  if (reciente) {
+    await capturasService.corregir(reciente.id, { kilometraje: km }, { sucursalId: null })
+    const l = lecturaEfectiva(reciente)
+    const de = l.litros != null ? ` (ticket de ${n(l.litros, 3)} L)` : ''
+    return `Anotado ✏️ km ${n(km)} para tu última foto${de}.`
+  }
+  kmEnEspera.set(tel, { km, expira: Date.now() + HORAS_KM_SUELTO * 3_600_000 })
+  return `Anotado ✏️ km ${n(km)}. Se lo pongo al ticket que me mandes ahora.`
+}
+
 const AYUDA =
   'Mándame la foto del ticket de la bomba y la del vale (pueden ir juntas en una foto). '
   + 'Si un dato que te leí está mal, contéstame con el correcto, por ejemplo: "km 205830".'
@@ -161,12 +201,23 @@ async function atenderFoto(tel: string, conductorId: number, mediaId: string): P
       await enviarTexto(tel, 'Ese archivo no es una foto que pueda leer. Mándala como imagen.')
       return
     }
-    const captura = await capturasService.crearDesdeFoto(base64, tipo as MediaType, {
+    let captura = await capturasService.crearDesdeFoto(base64, tipo as MediaType, {
       creadoPor: `whatsapp:${tel}`, sucursalId: null, origen: 'whatsapp', telefono: tel, conductorId,
     })
+    // El km que mandó antes que el ticket, si el ticket no lo trae.
+    const l = lecturaEfectiva(captura)
+    const traeTicket = l.litros != null || l.importe != null
+    const enEspera = traeTicket ? tomarKmEnEspera(tel) : null
+    if (enEspera != null && l.kilometraje == null) {
+      captura = await capturasService.corregir(captura.id, { kilometraje: enEspera }, { sucursalId: null })
+    }
     await enviarTexto(tel, resumenParaChofer(captura))
   } catch (err) {
-    if (err instanceof ConflictError) {
+    if (err instanceof FotoDeTablero) {
+      await enviarTexto(tel, err.km != null
+        ? await aplicarKmSuelto(tel, err.km)
+        : 'Vi el tablero pero no alcancé a leer el kilometraje. Escríbelo, por ejemplo: "km 205830".')
+    } else if (err instanceof ConflictError) {
       await enviarTexto(tel, `Esa foto ya la tenía. ${err.message}`)
     } else if (err instanceof ValidationError) {
       await enviarTexto(tel, `${err.message} Mándala otra vez, derecha y con buena luz.`)
@@ -192,6 +243,9 @@ function resumenParaChofer(c: Captura): string {
   }
   if (l.fecha) lineas.push(`Fecha: ${l.fecha}${l.hora ? ` ${l.hora}` : ''}`)
   if (l.kilometraje != null) lineas.push(`Km: ${n(l.kilometraje)}`)
+  else if (l.litros != null || l.importe != null) {
+    lineas.push('Km: no lo vi (o venía en 0). Mándame la foto del tablero o escríbelo: "km 205830".')
+  }
   if (c.vale_folio) lineas.push(`Vale: ${c.vale_folio}`)
   else if (c.vale_numero) lineas.push(`Vale: ${c.vale_numero} (todavía no está registrado; se liga en cuanto lo den de alta)`)
   else if (l.contenido !== 'vale') lineas.push('No vi el número del vale. Si no lo mandaste, escríbelo: "vale 0020".')
@@ -219,10 +273,6 @@ const CorreccionModelo = z.object({
 
 async function atenderTexto(tel: string, texto: string): Promise<void> {
   const captura = await capturasRepo.findUltimaDeTelefono(tel)
-  if (!captura) {
-    await enviarTexto(tel, `No tengo fotos tuyas pendientes de revisar. ${AYUDA}`)
-    return
-  }
   const r = await anthropic().messages.parse({
     model: modelo(),
     max_tokens: 4000,
@@ -254,6 +304,16 @@ async function atenderTexto(tel: string, texto: string): Promise<void> {
 
   if (!Object.keys(cambios).length) {
     await enviarTexto(tel, 'No entendí qué dato corregir. Escríbelo así: "km 205830" o "litros 116.3".')
+    return
+  }
+  // Solo el km: puede llegar antes que el ticket, o ser de un ticket reciente.
+  const soloKm = Object.keys(cambios).every((c) => c === 'kilometraje' || c === 'nota')
+  if (soloKm && cambios.kilometraje != null) {
+    await enviarTexto(tel, await aplicarKmSuelto(tel, cambios.kilometraje))
+    return
+  }
+  if (!captura) {
+    await enviarTexto(tel, `No tengo fotos tuyas pendientes de revisar. ${AYUDA}`)
     return
   }
   // La corrección del chofer se guarda tal cual; quien aprueba ve qué cambió.

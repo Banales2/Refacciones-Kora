@@ -30,8 +30,9 @@ import { KM_MAX } from '../schemas/common'
 // campos que acepten dos tipos ("string o null"), y con los del vale eran 17
 // —el API respondía 400 a cualquier foto—. `texto()` los vuelve null.
 const LecturaModelo = z.object({
-  contenido: z.enum(['ticket', 'vale', 'ambos', 'otro'])
-    .describe('ticket = solo el ticket de la bomba; vale = solo el vale de la empresa; ambos; otro = ninguno'),
+  contenido: z.enum(['ticket', 'vale', 'ambos', 'tablero', 'otro'])
+    .describe('ticket = solo el ticket de la bomba; vale = solo el vale de la empresa; ambos; '
+      + 'tablero = solo el tablero u odómetro del vehículo; otro = ninguno'),
   tickets_en_foto: z.number().int()
     .describe('Cuántos tickets de bomba DISTINTOS aparecen en la foto (0 si ninguno)'),
   // ── Del ticket de la bomba ──
@@ -80,7 +81,9 @@ Del ticket de la bomba:
 - producto: "DIESEL 34006" es Diesel (34006 es la clave del producto, no un folio). PREMIUM es Premium; MAGNA o regular es Magna. Si no hay ticket, toma la casilla marcada en el vale (DIESEL, MAGNA o PREMIUM).
 - permiso_cre: "Permiso CRE: PL/11284/EXP/ES/2015" o solo "PL/4102/EXP/ES/2015". Algunas estaciones no lo imprimen: null.
 - estacion: el nombre de la gasolinera, p. ej. "Gasolinera Vazquez", "Servigaso Flogas Las Juntas", "Gasolinera Dakota de Occidente".
-- kilometraje: el del ticket ("Kilometraje: 0000075295" es 75295; "Odometro 205803"). Ignora "Rendimiento" y "Rend". Si el ticket no lo trae (o no hay ticket) y el vale tiene "KILOMETROS" escrito a mano, usa ese. No lo leas del tablero del vehículo.
+- kilometraje: el del ticket ("Kilometraje: 0000075295" es 75295; "Odometro 205803"). Ignora "Rendimiento" y "Rend". Un kilometraje en 0 o en puros ceros ("0000000000") es que el despachador no lo capturó: cuenta como que el ticket NO lo trae. Si el ticket no lo trae (o no hay ticket) y el vale tiene "KILOMETROS" escrito a mano, usa ese. Si la foto trae ticket o vale, no lo leas del tablero del vehículo que salga atrás.
+
+Foto del tablero: a veces el chofer manda aparte la foto del tablero para dar el kilometraje. Si la foto es SOLO del tablero u odómetro (sin ticket ni vale), contenido es "tablero" y kilometraje es el odómetro TOTAL (el que dice ODO o el número grande con "km"), nunca el parcial (TRIP, TRIP A/B) ni la velocidad. Deja todo lo demás vacío.
 - placas: las impresas en el ticket junto a "Placas". Si lo impreso no parece una placa (solo dígitos, como "00016140"), null.
 
 Del vale (escrito a mano, salvo el folio y la sucursal):
@@ -91,11 +94,12 @@ Del vale (escrito a mano, salvo el folio y la sucursal):
 
 tickets_en_foto: un trailer carga cada tanque aparte y la bomba imprime un ticket por tanque; a veces salen dos tickets en la misma foto. Cuéntalos. Si hay más de uno, llena los campos del ticket con el que se lea completo y más claro.
 
-contenido: "otro" si la foto no trae ni ticket de combustible ni vale; entonces deja todo lo demás vacío.`
+contenido: "otro" si la foto no trae ni ticket de combustible, ni vale, ni tablero; entonces deja todo lo demás vacío.`
 
 /** Lo leído, depurado y con lo que se encontró en el catálogo. */
 export interface LecturaTicket {
-  contenido:     'ticket' | 'vale' | 'ambos'
+  /** `tablero`: solo el odómetro del vehículo, mandado aparte para dar el km. */
+  contenido:     'ticket' | 'vale' | 'ambos' | 'tablero'
   /** Tickets de bomba distintos en la foto. Solo se lee uno: con más, se avisa. */
   tickets_en_foto: number
   fecha:         string | null
@@ -208,7 +212,7 @@ export async function leerTicket(
   }
   const l = respuesta.parsed_output
   if (l.contenido === 'otro') {
-    throw new ValidationError('La foto no parece un ticket de combustible ni un vale de gasolina.')
+    throw new ValidationError('La foto no parece un ticket de combustible, un vale de gasolina ni el tablero.')
   }
   return depurar(l, catalogo)
 }
