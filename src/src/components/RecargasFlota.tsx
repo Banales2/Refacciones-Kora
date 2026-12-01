@@ -19,7 +19,9 @@ import { IconAlertTriangle, IconPlus, IconSearch } from '@tabler/icons-react'
 import {
   useRecargasTodas, useCreateRecarga, useCreateRecargaEmergencia, useUpdateRecarga,
 } from '../hooks/useRecargas'
-import type { RecargaConVehiculo, RecargaEmergenciaPayload, RecargaPayload } from '../hooks/useRecargas'
+import type { LecturaTicket, RecargaConVehiculo, RecargaEmergenciaPayload, RecargaPayload } from '../hooks/useRecargas'
+import LeerTicketBoton from './LeerTicketBoton'
+import { valesConNumero } from '../lib/vales'
 import { usePermisos } from '../hooks/usePermisos'
 import { ArchivarRecargaModal, RecargasArchivadasPanel } from './RecargasArchivadas'
 import { useVehiculo, useVehiculos, vehiculoLabel } from '../hooks/useVehiculos'
@@ -100,6 +102,35 @@ function NuevaRecarga({
   const vale = valesLibres.find((v) => String(v.id) === valeId)
   const opcionesVale = valesLibres.map(opcionVale)
 
+  // ── Leer la foto ──
+  //
+  // El vale ya está dado de alta: la foto lo encuentra por su NÚMERO, y con él
+  // vienen la unidad y el chofer. Lo del ticket (litros, costo, despacho, km)
+  // se le pasa al formulario, que lo aplica al abrirse. Si el vale no se
+  // encuentra, lo leído se guarda igual y se aplica cuando lo elijan a mano.
+  const [lectura, setLectura] = useState<LecturaTicket | null>(null)
+  const [avisoFoto, setAvisoFoto] = useState<{ texto: string; color: 'red' | 'yellow' | 'blue' } | null>(null)
+
+  function fotoLeida(l: LecturaTicket) {
+    setLectura(l)
+    if (!l.vale_folio) {
+      setAvisoFoto({ texto: 'En la foto no se ve el número del vale: elígelo abajo y se llenará lo leído del ticket.', color: 'yellow' })
+      return
+    }
+    const iguales = valesConNumero(valesLibres, l.vale_folio, l.vehiculo_id)
+    if (iguales.length === 1) {
+      elegirVale(String(iguales[0].id))
+      setAvisoFoto({ texto: `Vale ${iguales[0].folio} encontrado por su número.`, color: 'blue' })
+    } else {
+      setAvisoFoto({
+        texto: iguales.length > 1
+          ? `Hay varios vales libres con el número ${l.vale_folio}: elige el correcto abajo.`
+          : `No hay un vale libre con el número ${l.vale_folio}: revisa que esté dado de alta, o elígelo abajo.`,
+        color: 'yellow',
+      })
+    }
+  }
+
   // El elegido se conserva en las opciones aunque la búsqueda activa —que
   // Mantine llena con su etiqueta al seleccionarlo— ya no lo devuelva.
   const opciones = useMemo(() => {
@@ -147,6 +178,18 @@ function NuevaRecarga({
     <Stack gap="sm">
       {conVale && (
         <>
+          <Group justify="flex-end">
+            <LeerTicketBoton
+              label="Leer foto (ticket o vale)"
+              onLeido={fotoLeida}
+              onError={(m) => setAvisoFoto({ texto: m, color: 'red' })}
+            />
+          </Group>
+          {avisoFoto && (
+            <Alert color={avisoFoto.color} p="xs" withCloseButton onClose={() => setAvisoFoto(null)}>
+              <Text size="xs">{avisoFoto.texto}</Text>
+            </Alert>
+          )}
           <SelectCatalogo
             estado={valesQuery}
             nombre="vales"
@@ -215,6 +258,7 @@ function NuevaRecarga({
           combustibleVehiculo={vehiculo.combustible}
           valesUsados={valesUsados}
           vale={vale}
+          lecturaInicial={lectura}
           isPending={isPending}
           error={error}
           onSubmit={guardar}

@@ -6,7 +6,7 @@
 // El listado se agrupa en un acordeón año → mes, con subtotales de litros y
 // costo por grupo. La API devuelve todas las recargas del vehículo en una sola
 // llamada, ya ordenadas por fecha descendente; el agrupado es en el cliente.
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import {
   Stack, Group, Text, Table, Divider, Loader, Center, Alert, Button,
@@ -20,6 +20,8 @@ import {
 } from '../hooks/useRecargas'
 import type { LecturaTicket, Recarga, RecargaEmergenciaPayload, RecargaPayload } from '../hooks/useRecargas'
 import LeerTicketBoton from './LeerTicketBoton'
+import { valesConNumero } from '../lib/vales'
+import { vehiculoLabelCorto } from './OpcionVehiculo'
 import { useGasolineras } from '../hooks/useGasolineras'
 import { useConductores } from '../hooks/useConductores'
 import { useValesGasolina } from '../hooks/useValesGasolina'
@@ -127,7 +129,8 @@ export function recargaAFormulario(r: Recarga): RecargaFormValues {
 }
 
 export function RecargaForm({
-  vehiculoId, recargaId, kmVehiculo, combustibleVehiculo, valesUsados, vale, initial, isPending, error, onSubmit, onCancel,
+  vehiculoId, recargaId, kmVehiculo, combustibleVehiculo, valesUsados, vale, initial, lecturaInicial,
+  isPending, error, onSubmit, onCancel,
 }: {
   vehiculoId: number
   // Al corregir, la recarga misma: no se compara su kilometraje consigo.
@@ -144,6 +147,9 @@ export function RecargaForm({
   // Si la unidad ya no es la del vale, al guardar se le corrige al vale.
   vale?: ValeGasolina
   initial?: RecargaFormValues
+  // Lo leído de una foto antes de abrir el formulario (en la flota, la foto
+  // eligió el vale): se aplica una vez, al montarse.
+  lecturaInicial?: LecturaTicket | null
   isPending: boolean
   error: string | null
   onSubmit: (payload: RecargaPayload) => void
@@ -306,27 +312,41 @@ export function RecargaForm({
     if (l.kilometraje != null && form.values.kilometraje === '') {
       form.setFieldValue('kilometraje', l.kilometraje)
     }
-    // El vale suele salir en la misma foto. Si aquí se elige (no viene ya
-    // elegido desde la flota) y sigue vacío, se busca entre los libres de la
-    // unidad por su número; a veces solo se ve el número, sin las letras.
+    // El vale suele salir en la misma foto, y ya está dado de alta: se busca
+    // por su NÚMERO entre los libres de la unidad (las letras casi siempre
+    // quedan tapadas). Solo si aquí se elige (desde la flota ya viene) y sigue
+    // vacío.
     if (!vale && !form.values.vale_id && l.vale_folio) {
-      const num = (f: string) => f.replace(/\D/g, '').replace(/^0+/, '')
-      const conLetras = /[A-Z]/.test(l.vale_folio)
-      const iguales = valesLibres.filter((v) => conLetras
-        ? v.folio.toUpperCase() === l.vale_folio
-        : num(v.folio) === num(l.vale_folio!))
+      const iguales = valesConNumero(valesLibres, l.vale_folio)
       if (iguales.length === 1) {
         elegirVale(String(iguales[0].id))
+      } else if (iguales.length > 1) {
+        avisos.push(`Hay varios vales libres con el número ${l.vale_folio}: elígelo a mano.`)
       } else {
-        avisos.push(iguales.length > 1
-          ? `En la foto sale el vale ${l.vale_folio}, pero hay varios con ese número: elígelo a mano.`
-          : `En la foto sale el vale ${l.vale_folio}, pero no está entre los vales libres de esta unidad.`)
+        // ¿Es de otra unidad? Entonces la recarga va en la ficha de esa.
+        const deOtra = valesConNumero(
+          (valesData?.data ?? []).filter((v) => v.estado !== 'usado' && v.estado !== 'archivado'),
+          l.vale_folio,
+        )
+        avisos.push(deOtra.length === 1
+          ? `El vale ${deOtra[0].folio} se emitió para ${vehiculoLabelCorto(deOtra[0])}, no para esta unidad.`
+          : `El vale ${l.vale_folio} no está entre los vales libres: revisa que esté dado de alta.`)
       }
     }
     const leidos = [l.litros, l.importe, l.despacho, l.hora, fechaLeida, l.vale_folio, l.kilometraje]
       .filter((x) => x != null).length
     setLectura({ avisos, error: null, leidos })
   }
+
+  // Una sola vez: volver a aplicarlo pisaría lo que ya se corrigió a mano.
+  const lecturaAplicada = useRef(false)
+  useEffect(() => {
+    if (lecturaInicial && !lecturaAplicada.current) {
+      lecturaAplicada.current = true
+      aplicarLectura(lecturaInicial)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lecturaInicial])
 
   function handleSubmit(v: RecargaFormValues) {
     if (kmFueraDeOrden) return

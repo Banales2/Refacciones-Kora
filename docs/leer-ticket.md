@@ -34,10 +34,18 @@ vez de adivinarlo. Si litros × precio no da el importe, también avisa.
 Los choferes mandan una foto del ticket, una del vale azul de la empresa, o una
 de los dos juntos. El lector dice cuál era (`contenido`: ticket, vale o ambos):
 
-- **En la recarga**, una foto solo del vale elige el vale (por su folio, entre
-  los libres de la unidad) y llena km, producto y fecha, pero **no crea un
-  ticket**: los litros que vale son los de la bomba. Avisa que falta la foto
-  del ticket.
+- **El vale se busca por su NÚMERO** (`lib/vales.ts`): cuando se registra la
+  recarga el vale ya está dado de alta, y en la foto las letras casi siempre
+  quedan tapadas por el ticket. "0095" encuentra SV-0095. Si dos sucursales
+  tienen el mismo número, desempata la unidad reconocida por las placas.
+- **En Vales de gasolina → Recargas** (la flota), "Leer foto (ticket o vale)"
+  va arriba del selector del vale: lo encuentra por su número, con él vienen la
+  unidad y el chofer, y lo leído del ticket llena el formulario al abrirse. Si
+  no lo encuentra, lo leído se aplica cuando lo elijan a mano.
+- **En la ficha del vehículo**, el vale se busca entre los libres de esa
+  unidad; si el número es de otra, lo dice.
+- Una foto solo del vale **no crea un ticket**: los litros que valen son los de
+  la bomba. Avisa que falta la foto del ticket.
 - **En Vales de gasolina**, "Leer foto del vale" llena el folio (solo si se ve
   completo, con sus letras), el chofer, la unidad, la sucursal y la fecha.
   - Chofer: el nombre escrito a mano contra el catálogo; coincide si todas las
