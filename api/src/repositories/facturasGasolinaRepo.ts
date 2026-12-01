@@ -745,6 +745,19 @@ export async function guardarYSellar(
       }
     }
 
+    // LA FACTURA MANDA en el número de despacho. El del ticket se capturó a
+    // mano o se leyó de una foto, y un 6 que parece 8 es justo el error que se
+    // cuela; el de la factura viene del XML. Ya casados, el ticket se queda con
+    // el de su renglón, para que la próxima conciliación no tropiece con él.
+    await tx.request()
+      .input('id', sql.Int, facturaId)
+      .query(`
+        UPDATE t SET despacho = fr.despacho
+        FROM recargas_combustible_tickets t
+        JOIN facturas_gasolina_renglones fr ON fr.ticket_id = t.id
+        WHERE fr.factura_id = @id AND fr.despacho IS NOT NULL
+          AND (t.despacho IS NULL OR t.despacho <> fr.despacho)`)
+
     const pendientes = await tx.request()
       .input('id', sql.Int, facturaId)
       .query(`

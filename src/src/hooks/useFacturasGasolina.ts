@@ -76,7 +76,8 @@ export interface RenglonFactura {
   /** Lo que el sistema propone para un renglón todavía sin casar. */
   sugerido_ticket_id: number | null
   /** El mismo despacho de la bomba, litros exactos, o el mismo importe con IVA y litros casi iguales. */
-  sugerido_por:   'despacho' | 'cantidad' | 'importe' | null
+  /** `despacho_aprox`: el despacho del ticket difiere en un dígito, pero litros o importe cuadran. */
+  sugerido_por:   'despacho' | 'despacho_aprox' | 'cantidad' | 'importe' | null
   /**
    * Tickets idénticos a este renglón registrados con otra gasolinera: casi
    * seguro la recarga se capturó en la estación equivocada. Solo se avisa.
@@ -107,6 +108,8 @@ export interface TicketCandidato {
   fecha:      string
   litros:     number
   costo:      number
+  /** Número de despacho capturado o leído de la foto; null si no se capturó. */
+  despacho:   string | null
   vehiculo:   string
   conductor:  string
   vale_folio: string | null

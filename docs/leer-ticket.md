@@ -70,7 +70,18 @@ dos lados, el renglón y el ticket casan exactos (migración 082):
 
 - `facturasGasolinaService.proponer` prueba **primero por despacho**, luego por
   litros exactos y luego por importe con IVA, como antes.
-- Solo propone por despacho si hay **un único** ticket libre con ese número.
+- **El despacho nunca casa solo**: los litros (±0.1 L) o el importe con IVA del
+  renglón también tienen que cuadrar con el ticket. El del ticket puede traer
+  un dígito mal leído (un 6 por un 8), y como los despachos de una estación son
+  consecutivos, uno mal leído puede coincidir exacto con la carga de **otra**
+  unidad. Así el despacho desempata, sobre todo las cargas de $1,000 que traen
+  los mismos litros.
+- **Exacto primero, luego casi igual**: si difiere en un solo dígito y los
+  litros o el importe cuadran, también se propone, con la marca amarilla
+  "Despacho casi igual" (`shared/despacho.ts → despachoCasiIgual`).
+- **La factura manda**: al conciliar, cada ticket casado se queda con el
+  despacho de su renglón (`guardarYSellar`), para que el error no se repita.
+- Solo propone por despacho si hay **un único** ticket libre que pase.
 - Se comparan los dígitos del número principal (antes del guion), sin ceros a
   la izquierda (`shared/despacho.ts`). **Hay que confirmarlo con tickets
   reales**: si alguna gasolinera imprime el despacho distinto a como lo factura,

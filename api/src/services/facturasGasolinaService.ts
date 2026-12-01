@@ -7,7 +7,7 @@ import {
 import { AppError, ConflictError, NotFoundError, ValidationError } from '../shared/errors'
 import { aCentavos } from '../shared/totales'
 import { RFC_EMPRESA } from '../shared/empresa'
-import { normalizarDespacho } from '../shared/despacho'
+import { despachoCasiIgual, normalizarDespacho } from '../shared/despacho'
 
 // Conciliar la factura de la gasolinera: casar cada renglón del papel con el
 // ticket de recarga que le corresponde (un tráiler trae uno por tanque, y cada
@@ -326,7 +326,7 @@ export interface RenglonSugerido extends RenglonFactura {
    * mismo dinero con IVA y litros casi iguales. El de importe se enseña
    * distinto: los litros no cuadran del todo y alguien tiene que mirarlo.
    */
-  sugerido_por: 'despacho' | 'cantidad' | 'importe' | null
+  sugerido_por: 'despacho' | 'despacho_aprox' | 'cantidad' | 'importe' | null
   /**
    * Tickets idénticos a este renglón pero registrados con otra gasolinera:
    * casi seguro la recarga se capturó en la estación equivocada. Solo en los
@@ -418,24 +418,44 @@ function proponer(
   const elegir = (iguales: TicketCandidato[]) =>
     iguales.find((c) => c.dias_despues === 0) ?? iguales[0]
 
-  // Primero por DESPACHO: es el mismo número de la bomba en el renglón y en el
-  // ticket (migración 082), así que casa exacto aunque los litros se hayan
-  // tecleado mal. Solo si es único entre los libres: dos tickets con el mismo
-  // despacho son un error de captura y lo resuelve una persona. La pantalla ya
-  // señala si los litros o el dinero no cuadran con lo elegido.
-  for (const r of sugeridos) {
-    if (actual(r) !== null) continue
-    const desp = normalizarDespacho(r.despacho)
-    if (!desp) continue
-    const iguales = tickets.filter(
-      (c) => !tomados.has(c.id) && normalizarDespacho(c.despacho) === desp,
-    )
-    if (iguales.length === 1) {
-      r.sugerido_ticket_id = iguales[0].id
-      r.sugerido_por = 'despacho'
-      tomados.add(iguales[0].id)
+  // Primero por DESPACHO, el mismo número de la bomba en el renglón y en el
+  // ticket (migración 082). Pero el del ticket se tecleó o se leyó de una foto
+  // y puede traer un dígito cambiado, y como los despachos de una estación son
+  // consecutivos, uno mal leído puede coincidir con la carga de OTRA unidad.
+  // Por eso el despacho nunca casa solo: los litros o el importe del renglón
+  // también tienen que cuadrar con el ticket. Con eso sirve para lo que mejor
+  // hace —desempatar las cargas de $1,000 que tienen los mismos litros— y para
+  // casar un ticket cuyo despacho difiere en un dígito.
+  //
+  // La factura manda: al conciliar, el ticket se queda con el despacho de su
+  // renglón (ver `guardarYSellar`).
+  const cuadra = (r: RenglonSugerido, c: TicketCandidato) =>
+    Math.abs(c.litros - r.cantidad) <= LITROS_TOLERANCIA_POR_IMPORTE
+    || (!r.iva_estimado && mismoImporte(c.costo, r.importe_con_iva))
+
+  // Exacto antes que casi igual: un renglón no debe llevarse por un dígito el
+  // ticket que otro tenía por el número completo.
+  const porDespacho = (
+    coincide: (desp: string, delTicket: string | null) => boolean,
+    motivo: 'despacho' | 'despacho_aprox',
+  ) => {
+    for (const r of sugeridos) {
+      if (actual(r) !== null || r.sugerido_ticket_id !== null) continue
+      const desp = normalizarDespacho(r.despacho)
+      if (!desp) continue
+      const iguales = tickets.filter((c) => !tomados.has(c.id)
+        && coincide(desp, normalizarDespacho(c.despacho)) && cuadra(r, c))
+      // Dos tickets que pasan los dos filtros son un error de captura: lo
+      // resuelve una persona.
+      if (iguales.length === 1) {
+        r.sugerido_ticket_id = iguales[0].id
+        r.sugerido_por = motivo
+        tomados.add(iguales[0].id)
+      }
     }
   }
+  porDespacho((d, t) => d === t, 'despacho')
+  porDespacho((d, t) => despachoCasiIgual(d, t), 'despacho_aprox')
 
   // Luego dos pasadas y no una: un renglón que casa por importe no debe
   // llevarse el ticket que otro renglón tenía por litros exactos.

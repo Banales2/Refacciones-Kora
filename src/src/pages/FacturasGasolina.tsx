@@ -598,6 +598,7 @@ function CuadreFactura({
               const otrosLitros = ticket && Math.round(ticket.litros * 1000) !== Math.round(r.cantidad * 1000)
               const porImporte = r.sugerido_por === 'importe' && elegida === r.sugerido_ticket_id
               const porDespacho = r.sugerido_por === 'despacho' && elegida === r.sugerido_ticket_id
+              const porDespachoAprox = r.sugerido_por === 'despacho_aprox' && elegida === r.sugerido_ticket_id
 
               return (
                 <Table.Tr key={r.id}>
@@ -699,6 +700,16 @@ function CuadreFactura({
                       <Tooltip label={`El renglón y el ticket traen el mismo número de despacho de la bomba${r.despacho ? ` (${r.despacho})` : ''}`}>
                         <Badge size="xs" variant="light" color="teal" mt={2}>
                           Mismo despacho
+                        </Badge>
+                      </Tooltip>
+                    )}
+                    {/* Un dígito distinto (un 6 leído como 8) y los litros o el
+                        dinero cuadran. La factura manda: al conciliar, el
+                        ticket se queda con el despacho del renglón. */}
+                    {porDespachoAprox && (
+                      <Tooltip label="Los litros o el importe cuadran y el despacho difiere en un solo dígito: casi seguro se leyó o tecleó mal en el ticket" multiline w={280}>
+                        <Badge size="xs" variant="light" color="yellow" mt={2}>
+                          Despacho casi igual: ticket {ticket?.despacho ?? '—'} · factura {r.despacho}. Se corrige al conciliar
                         </Badge>
                       </Tooltip>
                     )}
