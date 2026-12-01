@@ -7,6 +7,7 @@ import { FechaInput } from './FechaInput'
 import type { ConductorPayload } from '../hooks/useConductores'
 import { TEXTO_SIMPLE, CODIGO, limpiarTextoSimple, limpiarCodigo } from '../lib/validaciones'
 import { parseVigencia } from '../lib/vigenciaLicencia'
+import { formatTelefono, telefonoMx } from '../lib/telefono'
 
 // El conductor tiene nombre y licencia, así que no puede reusar SitioForm (que
 // exige una ubicación).
@@ -34,6 +35,7 @@ export function ConductorForm({
     initialValues: {
       nombre:                    initial?.nombre    ?? '',
       ubicacion:                 initial?.ubicacion ?? '',
+      telefono:                  formatTelefono(initial?.telefono),
       licencia_estatal_numero:   initial?.licencia_estatal_numero   ?? '',
       licencia_estatal_vigencia: parseVigencia(estatalPrevia) ?? '',
       licencia_federal_numero:     initial?.licencia_federal_numero     ?? '',
@@ -47,6 +49,8 @@ export function ConductorForm({
         v.length > 100 ? 'Máximo 100 caracteres' : null,
       ubicacion: (v) =>
         v && !TEXTO_SIMPLE.test(v.trim()) ? 'Solo letras, números, espacios y guiones' : null,
+      telefono: (v) =>
+        v.trim() && !telefonoMx(v) ? 'Teléfono de 10 dígitos (con lada)' : null,
       licencia_estatal_numero: (v) =>
         v && !CODIGO.test(v.trim()) ? 'Solo mayúsculas, números y guiones' : null,
       licencia_estatal_vigencia: (v) =>
@@ -67,6 +71,7 @@ export function ConductorForm({
       nombre:                    v.nombre.trim(),
       // Vacío se manda como null: en la BD lo no capturado es null.
       ubicacion:                 v.ubicacion.trim()                 || null,
+      telefono:                  telefonoMx(v.telefono),
       licencia_estatal_numero:   v.licencia_estatal_numero.trim()   || null,
       licencia_estatal_vigencia: v.licencia_estatal_vigencia.trim() || null,
       licencia_federal_numero:     v.licencia_federal_numero.trim()     || null,
@@ -88,6 +93,16 @@ export function ConductorForm({
           maxLength={20}
           {...form.getInputProps('ubicacion')}
           onChange={(e) => form.setFieldValue('ubicacion', limpiarTextoSimple(e.currentTarget.value, 20))}
+        />
+        {/* Con este número lo reconoce el bot de WhatsApp: las fotos de
+            tickets que mande desde aquí se le atribuyen a él. */}
+        <TextInput
+          label="WhatsApp"
+          placeholder="Ej. 33 1234 5678"
+          description="El número desde el que manda las fotos de los tickets."
+          inputMode="tel"
+          maxLength={20}
+          {...form.getInputProps('telefono')}
         />
         <Divider label="Licencia estatal" labelPosition="left" mt={4} />
         <Group grow align="flex-start">

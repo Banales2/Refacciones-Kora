@@ -7,6 +7,8 @@ export interface Conductor extends CamposArchivado {
   nombre:    string
   // Base desde donde opera. Etiqueta corta, no un domicilio.
   ubicacion: string | null
+  // WhatsApp, en 10 dígitos (migración 085). Con él lo reconoce el bot.
+  telefono:  string | null
   // Licencia estatal. Los dos campos son texto porque el número trae letras y
   // la vigencia tampoco siempre se captura como fecha. Null mientras no se
   // capturen.
@@ -27,6 +29,7 @@ export interface Conductor extends CamposArchivado {
 export interface ConductorInput {
   nombre?:                    string
   ubicacion?:                 string | null
+  telefono?:                  string | null
   licencia_estatal_numero?:   string | null
   licencia_estatal_vigencia?: string | null
   licencia_federal_numero?:     string | null
@@ -36,7 +39,7 @@ export interface ConductorInput {
 }
 
 const COLS = [
-  'id', 'nombre', 'ubicacion',
+  'id', 'nombre', 'ubicacion', 'telefono',
   'licencia_estatal_numero', 'licencia_estatal_vigencia',
   'licencia_federal_numero', 'licencia_federal_expediente', 'licencia_federal_vigencia',
   'licencia_federal_expediente_vigencia',
@@ -71,6 +74,7 @@ export async function create(data: ConductorInput & { nombre: string }): Promise
   const r = await pool.request()
     .input('nombre',    sql.NVarChar(100), data.nombre)
     .input('ubicacion', sql.VarChar(20),   data.ubicacion                 ?? null)
+    .input('telefono',  sql.Char(10),      data.telefono                  ?? null)
     .input('licNum',    sql.VarChar(30),   data.licencia_estatal_numero   ?? null)
     .input('licVig',    sql.VarChar(30),   data.licencia_estatal_vigencia ?? null)
     .input('fedNum',    sql.VarChar(30),   data.licencia_federal_numero     ?? null)
@@ -79,12 +83,12 @@ export async function create(data: ConductorInput & { nombre: string }): Promise
     .input('expVig',    sql.VarChar(30),   data.licencia_federal_expediente_vigencia ?? null)
     .query(`
       INSERT INTO conductores (
-        nombre, ubicacion,
+        nombre, ubicacion, telefono,
         licencia_estatal_numero, licencia_estatal_vigencia,
         licencia_federal_numero, licencia_federal_expediente, licencia_federal_vigencia,
         licencia_federal_expediente_vigencia)
       OUTPUT ${OUT}
-      VALUES (@nombre, @ubicacion, @licNum, @licVig, @fedNum, @fedExp, @fedVig, @expVig)`)
+      VALUES (@nombre, @ubicacion, @telefono, @licNum, @licVig, @fedNum, @fedExp, @fedVig, @expVig)`)
   return r.recordset[0]
 }
 
@@ -98,6 +102,9 @@ export async function update(id: number, data: ConductorInput): Promise<Conducto
   }
   if (data.ubicacion !== undefined) {
     req.input('ubicacion', sql.VarChar(20), data.ubicacion); sets.push('ubicacion=@ubicacion')
+  }
+  if (data.telefono !== undefined) {
+    req.input('telefono', sql.Char(10), data.telefono); sets.push('telefono=@telefono')
   }
   if (data.licencia_estatal_numero !== undefined) {
     req.input('licNum', sql.VarChar(30), data.licencia_estatal_numero)
@@ -142,3 +149,12 @@ export async function existsNombre(nombre: string, exceptId?: number): Promise<b
   return r.recordset.length > 0
 }
 
+
+/** El chofer con este teléfono (10 dígitos), aunque esté archivado; null si nadie lo tiene. */
+export async function findByTelefono(telefono: string): Promise<Conductor | null> {
+  const pool = await getPool()
+  const r = await pool.request()
+    .input('tel', sql.Char(10), telefono)
+    .query(`SELECT ${COLS_LEER} FROM conductores WHERE telefono = @tel`)
+  return r.recordset[0] ?? null
+}

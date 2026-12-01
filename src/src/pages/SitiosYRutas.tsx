@@ -18,6 +18,7 @@ import {
   exportConsumoGasolineraPdf, exportConsumoGasolineraExcel,
 } from '../lib/reportes/consumoGasolinera'
 import ConductorForm from '../components/ConductorForm'
+import { formatTelefono } from '../lib/telefono'
 import ArchivarCatalogoModal from '../components/ArchivarCatalogoModal'
 import TallerDrawer from '../components/TallerDrawer'
 import { TIPOS_CON_PERMISO, TIPOS_CON_SEGURO } from '../lib/tipoVehiculo'
@@ -943,7 +944,7 @@ function ConductoresPanel({ destacadoId }: { destacadoId?: number | null }) {
   const q = sinAcentos(busqueda.trim())
   const visibles = q
     ? items.filter((c) =>
-        [c.nombre, c.ubicacion, c.licencia_estatal_numero, c.licencia_federal_numero,
+        [c.nombre, c.ubicacion, c.telefono, c.licencia_estatal_numero, c.licencia_federal_numero,
          c.licencia_federal_expediente]
           .some((t) => t != null && sinAcentos(t).includes(q)))
     : items
@@ -1027,12 +1028,13 @@ function ConductoresPanel({ destacadoId }: { destacadoId?: number | null }) {
         : items.length === 0 ? <Center py="xl"><Text c="dimmed">No hay conductores registrados.</Text></Center>
         : visibles.length === 0 ? <Center py="xl"><Text c="dimmed">Ningún conductor coincide con la búsqueda.</Text></Center>
         : (
-          <Table.ScrollContainer minWidth={1040}>
+          <Table.ScrollContainer minWidth={1170}>
             <Table striped highlightOnHover withTableBorder>
               <Table.Thead>
                 <Table.Tr>
                   <Table.Th>Nombre</Table.Th>
                   <Table.Th>Ubicación</Table.Th>
+                  <Table.Th style={{ width: 130 }}>WhatsApp</Table.Th>
                   <Table.Th style={{ width: 180 }}>Licencia estatal</Table.Th>
                   <Table.Th style={{ width: 180 }}>Licencia federal</Table.Th>
                   <Table.Th style={{ width: 180 }}>Expediente federal</Table.Th>
@@ -1053,6 +1055,9 @@ function ConductoresPanel({ destacadoId }: { destacadoId?: number | null }) {
                       </Group>
                     </Table.Td>
                     <Table.Td>{c.ubicacion ?? <SinDato />}</Table.Td>
+                    <Table.Td style={{ whiteSpace: 'nowrap' }}>
+                      {c.telefono ? formatTelefono(c.telefono) : <SinDato />}
+                    </Table.Td>
                     <Table.Td>
                       <CeldaDocumento
                         numero={c.licencia_estatal_numero}

@@ -9,6 +9,8 @@ export interface Conductor extends CamposArchivado {
   nombre:    string
   // Base desde donde opera. Etiqueta corta, no un domicilio.
   ubicacion: string | null
+  // WhatsApp, en 10 dígitos. Con él lo reconoce el bot de choferes.
+  telefono:  string | null
   // Licencia estatal: número y vigencia, ambos texto. Null mientras no se
   // capturen.
   licencia_estatal_numero:   string | null
@@ -25,6 +27,7 @@ export interface Conductor extends CamposArchivado {
 export interface ConductorPayload {
   nombre:                    string
   ubicacion:                 string | null
+  telefono:                  string | null
   licencia_estatal_numero:   string | null
   licencia_estatal_vigencia: string | null
   licencia_federal_numero:     string | null
