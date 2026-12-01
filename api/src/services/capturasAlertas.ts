@@ -111,7 +111,12 @@ function repetidaEnBandeja(c: Captura, l: LecturaTicket, anteriores: { c: Captur
   for (const o of anteriores) {
     const mismoDespacho = desp != null && normalizarDespacho(o.l.despacho) === desp
       && mismaGasolinera(l.gasolinera_id, o.l.gasolinera_id)
-    const mismaCarga = l.litros != null && l.importe != null && l.fecha != null && l.hora != null
+    // Dos tanques cargados por monto fijo dan los mismos litros, importe y
+    // minuto; con despachos distintos son dos tickets, no uno repetido.
+    const otroDespacho = desp != null && normalizarDespacho(o.l.despacho) != null
+      && normalizarDespacho(o.l.despacho) !== desp
+    const mismaCarga = !otroDespacho
+      && l.litros != null && l.importe != null && l.fecha != null && l.hora != null
       && o.l.litros != null && o.l.importe != null
       && milesimas(o.l.litros) === milesimas(l.litros) && centavos(o.l.importe) === centavos(l.importe)
       && o.l.fecha === l.fecha && o.l.hora === l.hora

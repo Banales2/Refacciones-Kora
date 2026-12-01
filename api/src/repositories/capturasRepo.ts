@@ -316,3 +316,24 @@ export async function ticketsConDespacho(gasolineraId: number, digitos: string):
         AND t.despacho LIKE '%' + @d + '%'`)
   return r.recordset.map((t) => ({ ...t, litros: Number(t.litros), costo: Number(t.costo) }))
 }
+
+/**
+ * Le pone a una captura sin número de vale el de la foto con la que se juntó
+ * (otro tanque de la misma carga), y deja dicho en sus avisos por qué. Solo si
+ * sigue pendiente y sin número: si alguien ya le escribió uno, manda ese.
+ */
+export async function heredarVale(
+  id: number, valeNumero: string, valeId: number | null, lectura: LecturaTicket,
+): Promise<boolean> {
+  const pool = await getPool()
+  const r = await pool.request()
+    .input('id',      sql.Int, id)
+    .input('numero',  sql.NVarChar(30), valeNumero)
+    .input('vale',    sql.Int, valeId)
+    .input('lectura', sql.NVarChar(sql.MAX), JSON.stringify(lectura))
+    .query(`
+      UPDATE capturas_recarga
+      SET vale_numero = @numero, vale_id = @vale, lectura = @lectura
+      WHERE id = @id AND estado = 'pendiente' AND vale_numero IS NULL AND vale_id IS NULL`)
+  return (r.rowsAffected[0] ?? 0) > 0
+}

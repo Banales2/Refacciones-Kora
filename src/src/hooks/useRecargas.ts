@@ -238,6 +238,8 @@ export function useRestaurarRecarga() {
 export interface LecturaTicket {
   /** Qué traía la foto: el ticket de la bomba, el vale de la empresa, o los dos. */
   contenido:     'ticket' | 'vale' | 'ambos'
+  /** Tickets de bomba distintos en la foto; solo se lee uno (con más, viene un aviso). */
+  tickets_en_foto: number
   fecha:         string | null
   hora:          string | null
   litros:        number | null

@@ -1,7 +1,7 @@
 import * as repo from '../repositories/capturasRepo'
 import type { Captura, CorreccionCaptura } from '../repositories/capturasRepo'
 import * as recargasService from './recargasService'
-import { ligarCaptura } from './capturasLigado'
+import { juntarTanques, ligarCaptura } from './capturasLigado'
 import { calcularAlertas } from './capturasAlertas'
 import { createHash } from 'crypto'
 import { leerTicket, type MediaType } from './lecturaTicketService'
@@ -50,9 +50,11 @@ export async function crearDesdeFoto(
     fotoTipo:    mediaType,
     fotoHash:    huella,
   })
-  const captura = (await repo.findById(id))!
-  if (await ligarCaptura(captura)) return (await repo.findById(id))!
-  return captura
+  await ligarCaptura((await repo.findById(id))!)
+  // Otro tanque de la misma carga: la foto sin vale se junta con la que lo
+  // trae, sea esta la que llegó primero o la segunda.
+  await juntarTanques()
+  return (await repo.findById(id))!
 }
 
 /** Las pendientes que le tocan a quien pregunta. */
@@ -95,9 +97,12 @@ export async function corregir(id: number, cambios: CorreccionCaptura, alcance: 
   if (!await repo.corregir(id, correccion, valeNumero, cambiaVale)) {
     throw new ConflictError('La captura ya se resolvió')
   }
-  const nueva = (await repo.findById(id))!
-  if (cambiaVale && await ligarCaptura(nueva)) return (await repo.findById(id))!
-  return nueva
+  if (cambiaVale) {
+    await ligarCaptura((await repo.findById(id))!)
+    // Con número, sus otros tanques ya tienen con quién juntarse.
+    await juntarTanques()
+  }
+  return (await repo.findById(id))!
 }
 
 export async function descartar(id: number, motivo: string | null, quien: string, alcance: Alcance): Promise<void> {

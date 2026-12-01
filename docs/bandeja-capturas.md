@@ -44,6 +44,26 @@ foto ─► se lee (lecturaTicketService) ─► captura pendiente
 - **La foto se guarda solo mientras está pendiente.** Al aprobar o descartar se
   borra (NULL): solo sirve para revisar.
 
+## Varios tickets (trailers)
+
+Un trailer carga cada tanque aparte: un ticket por tanque, casi siempre en
+fotos separadas, y casi siempre solo una trae el vale.
+
+- Las capturas del mismo vale se juntan en una tarjeta ("3 tickets") y se
+  aprueban como **una** recarga, cada ticket en su renglón (máximo 3).
+- **La foto del tanque sin vale se junta sola** con la de su misma carga que sí
+  lo trae (`capturasLigado.juntarTanques`): misma fecha y gasolinera, y además
+  despachos seguidos (a 5 o menos) o, sin despacho, 30 minutos o menos sin
+  placas que se contradigan. Solo si todas las candidatas apuntan al mismo vale;
+  si no, se queda esperando y alguien escribe el número con el lápiz. Corre al
+  subir cada foto y al corregir un número de vale, así que da igual cuál llegue
+  primero.
+- Dos tanques por monto fijo dan los mismos litros, importe y minuto: con
+  despachos distintos **no** se marcan como repetidos.
+- **Dos tickets en una sola foto**: solo se lee uno, y la captura avisa
+  ("la foto trae 2 tickets y solo se leyó uno") para subirlos por separado o
+  capturar el otro a mano.
+
 ## Repetidas y lecturas dudosas
 
 Avisos en la tarjeta (`capturasAlertas.ts`). En rojo los graves, que traen el

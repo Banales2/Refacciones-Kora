@@ -340,6 +340,11 @@ export default function CapturasPendientes() {
                 const c0 = grupo[0]
                 const usado = grupo.some((c) => c.vale_usado)
                 const grave = grupo.some((c) => c.alertas.some((a) => a.grave))
+                // Un trailer: un ticket por tanque, cada uno en su foto.
+                const tickets = grupo.filter((c) => {
+                  const l = lecturaEfectiva(c)
+                  return l.litros != null || l.importe != null
+                }).length
                 const sinTicket = !grupo.some((c) => {
                   const l = lecturaEfectiva(c)
                   return l.litros != null || l.importe != null
@@ -349,7 +354,10 @@ export default function CapturasPendientes() {
                     <Stack gap="xs">
                       <Group justify="space-between" wrap="nowrap">
                         <Stack gap={0}>
-                          <Text fw={600}>Vale {c0.vale_folio}</Text>
+                          <Group gap={6}>
+                            <Text fw={600}>Vale {c0.vale_folio}</Text>
+                            {tickets > 1 && <Badge size="sm" variant="light">{tickets} tickets</Badge>}
+                          </Group>
                           <Text size="sm" c="dimmed">{c0.vehiculo ?? '—'} · {c0.conductor ?? '—'}</Text>
                         </Stack>
                         {puedeAprobar && !usado && (
@@ -379,7 +387,9 @@ export default function CapturasPendientes() {
                 <Badge variant="light" color="gray">{esperando.length}</Badge>
               </Group>
               <Text size="xs" c="dimmed">
-                Se ligan solas en cuanto el encargado registra el vale. Si el número se leyó mal, corrígelo con el lápiz.
+                Se ligan solas en cuanto el encargado registra el vale. Los tickets de otro tanque se juntan solos
+                con la foto de su misma carga que trae el vale (misma bomba, despachos seguidos o minutos de
+                diferencia). Si no se juntaron, o el número se leyó mal, escríbelo con el lápiz.
               </Text>
               {esperando.length === 0 && <Text size="sm" c="dimmed">Ninguna.</Text>}
               {esperando.map((c) => {

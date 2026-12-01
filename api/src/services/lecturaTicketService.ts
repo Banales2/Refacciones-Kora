@@ -32,6 +32,8 @@ import { KM_MAX } from '../schemas/common'
 const LecturaModelo = z.object({
   contenido: z.enum(['ticket', 'vale', 'ambos', 'otro'])
     .describe('ticket = solo el ticket de la bomba; vale = solo el vale de la empresa; ambos; otro = ninguno'),
+  tickets_en_foto: z.number().int()
+    .describe('Cuántos tickets de bomba DISTINTOS aparecen en la foto (0 si ninguno)'),
   // ── Del ticket de la bomba ──
   fecha: z.string().describe('Fecha de la carga según el ticket, YYYY-MM-DD'),
   hora: z.string().describe('Hora de la carga, HH:MM en 24 horas'),
@@ -87,11 +89,15 @@ Del vale (escrito a mano, salvo el folio y la sucursal):
 - vale_sucursal: la impresa abajo de "VALE DE GASOLINA", p. ej. "SUCURSAL VALLARTA" es "Vallarta".
 - vale_chofer: el nombre en "CHOFER". vale_placas: "PLACAS". vale_serie: "No. SERIE".
 
+tickets_en_foto: un trailer carga cada tanque aparte y la bomba imprime un ticket por tanque; a veces salen dos tickets en la misma foto. Cuéntalos. Si hay más de uno, llena los campos del ticket con el que se lea completo y más claro.
+
 contenido: "otro" si la foto no trae ni ticket de combustible ni vale; entonces deja todo lo demás vacío.`
 
 /** Lo leído, depurado y con lo que se encontró en el catálogo. */
 export interface LecturaTicket {
   contenido:     'ticket' | 'vale' | 'ambos'
+  /** Tickets de bomba distintos en la foto. Solo se lee uno: con más, se avisa. */
+  tickets_en_foto: number
   fecha:         string | null
   hora:          string | null
   litros:        number | null
@@ -246,6 +252,13 @@ async function depurar(crudo: z.infer<typeof LecturaModelo>, catalogo: Catalogo)
     vale_placas: texto(crudo.vale_placas), vale_serie: texto(crudo.vale_serie),
   }
   const avisos = l.dudas.filter((d) => d.trim())
+  // Solo se lee un ticket por foto. Con dos (los dos tanques en una toma), el
+  // otro se perdería sin avisar.
+  const ticketsEnFoto = Math.max(0, Math.round(l.tickets_en_foto ?? 0))
+  if (ticketsEnFoto > 1) {
+    avisos.push(`La foto trae ${ticketsEnFoto} tickets y solo se leyó uno. `
+      + 'Sube una foto de cada ticket, o captura los demás a mano.')
+  }
   const contenido = l.contenido as LecturaTicket['contenido']
 
   const fecha = fechaValida(l.fecha, 'del ticket', avisos)
@@ -298,7 +311,7 @@ async function depurar(crudo: z.infer<typeof LecturaModelo>, catalogo: Catalogo)
     : null
 
   return {
-    contenido, fecha, hora, litros, importe, producto: l.producto, despacho,
+    contenido, tickets_en_foto: ticketsEnFoto, fecha, hora, litros, importe, producto: l.producto, despacho,
     kilometraje: km, placas: l.placas, estacion: l.estacion, permiso_cre: l.permiso_cre,
     gasolinera_id: gasolineraId,
     vale_folio: valeFolio, vale_fecha: valeFecha, vale_chofer: l.vale_chofer, vale_sucursal: l.vale_sucursal,
