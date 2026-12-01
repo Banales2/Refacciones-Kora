@@ -45,6 +45,8 @@ import LeerTicketBoton from '../components/LeerTicketBoton'
 import type { LecturaTicket } from '../hooks/useRecargas'
 import SelectCatalogo from '../components/SelectCatalogo'
 import RecargasFlota from '../components/RecargasFlota'
+import CapturasPendientes from '../components/CapturasPendientes'
+import { useCapturas } from '../hooks/useCapturas'
 import ReporteValesSinUsarModal from '../components/ReporteValesSinUsarModal'
 
 function todayIso() {
@@ -646,6 +648,14 @@ export default function ValesGasolina({
   const verArchivados = estados.includes('archivado')
 
   const { data, isLoading, isError } = useValesGasolina(verArchivados)
+
+  // La bandeja de fotos: la ven los que pueden subir fotos (la API se lo niega
+  // al lector). El contador va en la pestaña para que se note sin abrirla.
+  const { rol } = usePermisos()
+  const veCapturas = ['admin', 'editor', 'practicante', 'responsable'].includes(rol ?? '')
+  const capturasQuery = useCapturas(veCapturas)
+  const capturasPendientes = capturasQuery.data?.length ?? 0
+
   const archivarMut = useArchivarVale()
   const createMut = useCreateValeGasolina()
   const updateMut = useUpdateValeGasolina()
@@ -706,6 +716,14 @@ export default function ValesGasolina({
           <Tabs.List>
             <Tabs.Tab value="vales">Vales</Tabs.Tab>
             <Tabs.Tab value="recargas">Recargas</Tabs.Tab>
+            {veCapturas && (
+              <Tabs.Tab
+                value="pendientes"
+                rightSection={capturasPendientes ? <Badge size="xs" circle>{capturasPendientes}</Badge> : undefined}
+              >
+                Fotos pendientes
+              </Tabs.Tab>
+            )}
           </Tabs.List>
 
           <Tabs.Panel value="vales" pt="md">
@@ -843,6 +861,12 @@ export default function ValesGasolina({
           <Tabs.Panel value="recargas" pt="md">
             <RecargasFlota onNavigateVehiculo={onNavigateVehiculo} />
           </Tabs.Panel>
+
+          {veCapturas && (
+            <Tabs.Panel value="pendientes" pt="md">
+              <CapturasPendientes />
+            </Tabs.Panel>
+          )}
         </Tabs>
       </Stack>
 

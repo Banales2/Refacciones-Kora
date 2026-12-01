@@ -258,7 +258,7 @@ function NuevaRecarga({
           combustibleVehiculo={vehiculo.combustible}
           valesUsados={valesUsados}
           vale={vale}
-          lecturaInicial={lectura}
+          lecturasIniciales={lectura ? [lectura] : null}
           isPending={isPending}
           error={error}
           onSubmit={guardar}

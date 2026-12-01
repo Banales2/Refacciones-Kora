@@ -46,3 +46,19 @@ export function estadoDelVale(alias = 'vg'): string {
       ELSE 'creado'
     END`
 }
+
+/**
+ * El número de un folio, sin letras ni ceros a la izquierda: "SV-0020",
+ * "SV Nº 0020" y "20" dan "20". En las fotos las letras del vale casi siempre
+ * quedan tapadas por el ticket; el número basta para encontrarlo. Espeja
+ * `numeroDeVale` del frontend (lib/vales.ts).
+ */
+export function numeroDeVale(folio: string | null | undefined): string {
+  return (folio ?? '').replace(/\D/g, '').replace(/^0+/, '')
+}
+
+/** Las letras del folio, si se leyeron ("SV" de "SV-0020"); null si no. */
+export function letrasDeVale(folio: string | null | undefined): string | null {
+  const l = (folio ?? '').toUpperCase().replace(/[^A-Z]/g, '')
+  return l.length >= 2 ? l : null
+}

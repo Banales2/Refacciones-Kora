@@ -1,0 +1,114 @@
+import * as repo from '../repositories/capturasRepo'
+import type { Captura, CorreccionCaptura } from '../repositories/capturasRepo'
+import * as recargasService from './recargasService'
+import { ligarCaptura } from './capturasLigado'
+import { leerTicket, type MediaType } from './lecturaTicketService'
+import type { RecargaCreate } from '../schemas/recargaSchema'
+import { ConflictError, NotFoundError, ValidationError } from '../shared/errors'
+import { type Alcance, soloDeSucursal } from '../shared/alcance'
+
+/**
+ * Bandeja de capturas de recarga (migración 083).
+ *
+ * La foto del ticket o del vale entra aquí ANTES de ser recarga: el vale puede
+ * no estar registrado todavía (el encargado tarda un día, rara vez dos), y lo
+ * leído no debe perderse mientras tanto. Se liga sola al vale por su número
+ * (`capturasLigado`), y una persona —editor, responsable o admin— la revisa y
+ * la aprueba: ahí se crea la recarga por el camino de siempre, con todas sus
+ * validaciones. La bandeja no se salta nada; solo guarda lo leído.
+ */
+
+/** Lee la foto y la deja en la bandeja; intenta ligarla a su vale de una vez. */
+export async function crearDesdeFoto(
+  imagenBase64: string, mediaType: MediaType,
+  quien: { creadoPor: string; sucursalId: number | null; origen?: 'app' | 'whatsapp'; telefono?: string | null; conductorId?: number | null },
+): Promise<Captura> {
+  const lectura = await leerTicket(imagenBase64, mediaType)
+  const id = await repo.create({
+    creadoPor:   quien.creadoPor,
+    origen:      quien.origen ?? 'app',
+    telefono:    quien.telefono ?? null,
+    // El chofer: el del teléfono (WhatsApp) o el que se reconoció en el vale.
+    // Al ligarse, manda el del vale registrado.
+    conductorId: quien.conductorId ?? lectura.conductor_id,
+    sucursalId:  quien.sucursalId ?? lectura.sucursal_id,
+    lectura,
+    valeNumero:  lectura.vale_folio,
+    foto:        Buffer.from(imagenBase64, 'base64'),
+    fotoTipo:    mediaType,
+  })
+  const captura = (await repo.findById(id))!
+  if (await ligarCaptura(captura)) return (await repo.findById(id))!
+  return captura
+}
+
+/** Las pendientes que le tocan a quien pregunta. */
+export async function pendientes(alcance: Alcance): Promise<Captura[]> {
+  return soloDeSucursal(await repo.findPendientes(), alcance)
+}
+
+async function exigir(id: number, alcance: Alcance): Promise<Captura> {
+  const c = await repo.findById(id)
+  // Fuera de su sucursal, como si no existiera: igual que con los vehículos.
+  if (!c || soloDeSucursal([c], alcance).length === 0) throw new NotFoundError('Captura')
+  return c
+}
+
+export async function foto(id: number, alcance: Alcance) {
+  await exigir(id, alcance)
+  const f = await repo.foto(id)
+  if (!f) throw new NotFoundError('Foto')
+  return f
+}
+
+/**
+ * Corrige lo leído. Es como el chofer avisa "el km era 205830" (por WhatsApp,
+ * más adelante) y como la oficina arregla un número de vale mal leído. Se
+ * guarda aparte de la lectura para que quien aprueba vea qué cambió.
+ *
+ * Cambiar el número de vale la suelta del vale que tenía y la vuelve a buscar.
+ */
+export async function corregir(id: number, cambios: CorreccionCaptura, alcance: Alcance): Promise<Captura> {
+  const c = await exigir(id, alcance)
+  if (c.estado !== 'pendiente') throw new ConflictError('La captura ya se resolvió')
+  const correccion: CorreccionCaptura = { ...(c.correccion ?? {}), ...cambios }
+  const cambiaVale = cambios.vale_folio !== undefined
+    && (cambios.vale_folio ?? null) !== (c.vale_numero ?? null)
+  const valeNumero = cambiaVale ? (cambios.vale_folio ?? null) : c.vale_numero
+  if (!await repo.corregir(id, correccion, valeNumero, cambiaVale)) {
+    throw new ConflictError('La captura ya se resolvió')
+  }
+  const nueva = (await repo.findById(id))!
+  if (cambiaVale && await ligarCaptura(nueva)) return (await repo.findById(id))!
+  return nueva
+}
+
+export async function descartar(id: number, motivo: string | null, quien: string, alcance: Alcance): Promise<void> {
+  await exigir(id, alcance)
+  if (!await repo.descartar(id, motivo, quien)) throw new ConflictError('La captura ya se resolvió')
+}
+
+/**
+ * Aprueba las capturas de un vale como UNA recarga. La recarga se crea por
+ * `recargasService.create`, con sus validaciones (km por fecha, vale libre,
+ * producto); la bandeja solo aporta lo leído, ya revisado en la pantalla.
+ *
+ * Si dos personas aprueban a la vez, el índice de un vale por recarga
+ * (migración 079) detiene la segunda antes de que haya dos recargas.
+ */
+export async function aprobar(
+  ids: number[], vehiculoId: number, recarga: RecargaCreate, quien: string, alcance: Alcance,
+) {
+  const unicos = [...new Set(ids)]
+  const capturas = await Promise.all(unicos.map((id) => exigir(id, alcance)))
+  for (const c of capturas) {
+    if (c.estado !== 'pendiente') throw new ConflictError('Una de las capturas ya se resolvió')
+    if (c.vale_id == null) throw new ValidationError('Una de las capturas todavía no tiene vale')
+    if (c.vale_id !== recarga.vale_id) {
+      throw new ValidationError('Las capturas son de otro vale que el de la recarga')
+    }
+  }
+  const creada = await recargasService.create(vehiculoId, recarga, quien)
+  await repo.aprobar(unicos, creada.id, quien)
+  return creada
+}

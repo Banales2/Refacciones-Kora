@@ -9,6 +9,7 @@ import * as vehiculosRepo from '../repositories/vehiculosRepo'
 import type { RecargaConGasolinera } from '../repositories/recargasRepo'
 import { familiaCombustible } from '../shared/combustible'
 import { validarKmPorFecha } from './recargasService'
+import { alRegistrarVale } from './capturasLigado'
 
 /**
  * Lo que la corrección del vale le cambia a la recarga que lo gastó.
@@ -172,7 +173,10 @@ export async function create(
   if (await repo.existsFolio(data.folio)) {
     throw new ConflictError(`Ya existe un vale con el folio ${data.folio}`)
   }
-  return repo.create(data, creadoPor, usuarioSesion, sucursalId)
+  const vale = await repo.create(data, creadoPor, usuarioSesion, sucursalId)
+  // Las fotos que llegaron antes que el vale (bandeja de capturas) se ligan solas.
+  await alRegistrarVale(vale)
+  return vale
 }
 
 export async function update(
@@ -214,6 +218,8 @@ export async function update(
   if (cambios?.vehiculo_id !== undefined && recarga!.kilometraje != null && recarga!.kilometraje > 0) {
     await vehiculosRepo.avanzarKilometraje(cambios.vehiculo_id, recarga!.kilometraje)
   }
+  // Un folio corregido puede ser justo el que esperaba una captura.
+  if (data.folio !== undefined) await alRegistrarVale(result)
   return result
 }
 

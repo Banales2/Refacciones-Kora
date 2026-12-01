@@ -129,7 +129,7 @@ export function recargaAFormulario(r: Recarga): RecargaFormValues {
 }
 
 export function RecargaForm({
-  vehiculoId, recargaId, kmVehiculo, combustibleVehiculo, valesUsados, vale, initial, lecturaInicial,
+  vehiculoId, recargaId, kmVehiculo, combustibleVehiculo, valesUsados, vale, initial, lecturasIniciales,
   isPending, error, onSubmit, onCancel,
 }: {
   vehiculoId: number
@@ -147,9 +147,10 @@ export function RecargaForm({
   // Si la unidad ya no es la del vale, al guardar se le corrige al vale.
   vale?: ValeGasolina
   initial?: RecargaFormValues
-  // Lo leído de una foto antes de abrir el formulario (en la flota, la foto
-  // eligió el vale): se aplica una vez, al montarse.
-  lecturaInicial?: LecturaTicket | null
+  // Lo leído de una o varias fotos antes de abrir el formulario (en la flota,
+  // la foto eligió el vale; en la bandeja, las capturas de un vale): se aplica
+  // una vez, al montarse, cada foto en su ticket.
+  lecturasIniciales?: LecturaTicket[] | null
   isPending: boolean
   error: string | null
   onSubmit: (payload: RecargaPayload) => void
@@ -272,7 +273,11 @@ export function RecargaForm({
   // (otro tanque del trailer) si ya están todos llenos y caben más.
   const [lectura, setLectura] = useState<{ avisos: string[]; error: string | null; leidos: number } | null>(null)
 
-  function aplicarLectura(l: LecturaTicket) {
+  // Lee los valores del momento (`getValues`) y no los del último render: al
+  // aplicar varias fotos seguidas, la segunda tiene que ver el ticket que llenó
+  // la primera, o lo pisaría.
+  function aplicarUna(l: LecturaTicket): { avisos: string[]; leidos: number; error?: string } {
+    const ahora = form.getValues()
     const avisos = [...l.avisos]
     // La foto puede ser solo del vale: entonces no hay ticket que llenar, solo
     // el vale, el km y el producto. Los litros escritos en el vale no cuentan:
@@ -280,13 +285,12 @@ export function RecargaForm({
     const traeTicket = l.litros != null || l.importe != null
     if (traeTicket) {
       const vacio = (t: TicketFormValues) => t.litros === '' && t.costo === ''
-      let i = form.values.tickets.findIndex(vacio)
+      let i = ahora.tickets.findIndex(vacio)
       if (i === -1) {
-        if (form.values.tickets.length >= TICKETS_MAX) {
-          setLectura({ avisos: [], error: `Ya hay ${TICKETS_MAX} tickets capturados; quita uno para leer otro.`, leidos: 0 })
-          return
+        if (ahora.tickets.length >= TICKETS_MAX) {
+          return { avisos: [], leidos: 0, error: `Ya hay ${TICKETS_MAX} tickets capturados; quita uno para leer otro.` }
         }
-        i = form.values.tickets.length
+        i = ahora.tickets.length
         form.insertListItem('tickets', TICKET_VACIO)
       }
       if (l.litros != null)  form.setFieldValue(`tickets.${i}.litros`, l.litros)
@@ -300,23 +304,23 @@ export function RecargaForm({
     // Lo de la recarga entera, solo si sigue vacío o en su valor de inicio. La
     // fecha del ticket manda; la del vale solo si no hubo ticket.
     const fechaLeida = l.fecha ?? l.vale_fecha
-    if (fechaLeida && initial === undefined && form.values.fecha === hoy) form.setFieldValue('fecha', fechaLeida)
-    if (l.gasolinera_id != null && !form.values.gasolinera_id) {
+    if (fechaLeida && initial === undefined && ahora.fecha === hoy) form.setFieldValue('fecha', fechaLeida)
+    if (l.gasolinera_id != null && !ahora.gasolinera_id) {
       form.setFieldValue('gasolinera_id', String(l.gasolinera_id))
-    } else if (l.gasolinera_id == null && l.estacion && !form.values.gasolinera_id) {
+    } else if (l.gasolinera_id == null && l.estacion && !ahora.gasolinera_id) {
       avisos.push(`Estación del ticket: ${l.estacion}. Elige la gasolinera.`)
     }
-    if (preguntaProducto && l.producto && esGasolina(l.producto) && !form.values.producto) {
+    if (preguntaProducto && l.producto && esGasolina(l.producto) && !ahora.producto) {
       form.setFieldValue('producto', l.producto)
     }
-    if (l.kilometraje != null && form.values.kilometraje === '') {
+    if (l.kilometraje != null && ahora.kilometraje === '') {
       form.setFieldValue('kilometraje', l.kilometraje)
     }
     // El vale suele salir en la misma foto, y ya está dado de alta: se busca
     // por su NÚMERO entre los libres de la unidad (las letras casi siempre
     // quedan tapadas). Solo si aquí se elige (desde la flota ya viene) y sigue
     // vacío.
-    if (!vale && !form.values.vale_id && l.vale_folio) {
+    if (!vale && !ahora.vale_id && l.vale_folio) {
       const iguales = valesConNumero(valesLibres, l.vale_folio)
       if (iguales.length === 1) {
         elegirVale(String(iguales[0].id))
@@ -335,18 +339,35 @@ export function RecargaForm({
     }
     const leidos = [l.litros, l.importe, l.despacho, l.hora, fechaLeida, l.vale_folio, l.kilometraje]
       .filter((x) => x != null).length
-    setLectura({ avisos, error: null, leidos })
+    return { avisos, leidos }
+  }
+
+  /** Aplica una o varias fotos y junta sus avisos en un solo mensaje. */
+  function aplicarLecturas(ls: LecturaTicket[]) {
+    const r = ls.map(aplicarUna)
+    const error = r.find((x) => x.error)?.error ?? null
+    let avisos = r.flatMap((x) => x.avisos)
+    // Con la foto del vale y la del ticket juntas, el "falta el ticket" de la
+    // del vale ya no aplica.
+    if (ls.some((l) => l.litros != null || l.importe != null)) {
+      avisos = avisos.filter((a) => !a.startsWith('Era la foto del vale'))
+    }
+    setLectura({ avisos: [...new Set(avisos)], error, leidos: r.reduce((s, x) => s + x.leidos, 0) })
+  }
+
+  function aplicarLectura(l: LecturaTicket) {
+    aplicarLecturas([l])
   }
 
   // Una sola vez: volver a aplicarlo pisaría lo que ya se corrigió a mano.
   const lecturaAplicada = useRef(false)
   useEffect(() => {
-    if (lecturaInicial && !lecturaAplicada.current) {
+    if (lecturasIniciales?.length && !lecturaAplicada.current) {
       lecturaAplicada.current = true
-      aplicarLectura(lecturaInicial)
+      aplicarLecturas(lecturasIniciales)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [lecturaInicial])
+  }, [lecturasIniciales])
 
   function handleSubmit(v: RecargaFormValues) {
     if (kmFueraDeOrden) return
