@@ -2,6 +2,8 @@ import * as repo from '../repositories/capturasRepo'
 import type { Captura, CorreccionCaptura } from '../repositories/capturasRepo'
 import * as recargasService from './recargasService'
 import { ligarCaptura } from './capturasLigado'
+import { calcularAlertas } from './capturasAlertas'
+import { createHash } from 'crypto'
 import { leerTicket, type MediaType } from './lecturaTicketService'
 import type { RecargaCreate } from '../schemas/recargaSchema'
 import { ConflictError, NotFoundError, ValidationError } from '../shared/errors'
@@ -23,6 +25,16 @@ export async function crearDesdeFoto(
   imagenBase64: string, mediaType: MediaType,
   quien: { creadoPor: string; sucursalId: number | null; origen?: 'app' | 'whatsapp'; telefono?: string | null; conductorId?: number | null },
 ): Promise<Captura> {
+  const foto = Buffer.from(imagenBase64, 'base64')
+  // La misma foto otra vez (reenviada, o subida por dos personas): se ataja
+  // por su huella ANTES de leerla, así que tampoco se paga la lectura.
+  const huella = createHash('sha256').update(foto).digest('hex')
+  const previa = await repo.findPorHuella(huella)
+  if (previa) {
+    throw new ConflictError(previa.estado === 'pendiente'
+      ? 'Esta foto ya está en la bandeja.'
+      : `Esta foto ya se registró en la recarga ${previa.recarga_id}.`)
+  }
   const lectura = await leerTicket(imagenBase64, mediaType)
   const id = await repo.create({
     creadoPor:   quien.creadoPor,
@@ -34,8 +46,9 @@ export async function crearDesdeFoto(
     sucursalId:  quien.sucursalId ?? lectura.sucursal_id,
     lectura,
     valeNumero:  lectura.vale_folio,
-    foto:        Buffer.from(imagenBase64, 'base64'),
+    foto,
     fotoTipo:    mediaType,
+    fotoHash:    huella,
   })
   const captura = (await repo.findById(id))!
   if (await ligarCaptura(captura)) return (await repo.findById(id))!
@@ -44,7 +57,11 @@ export async function crearDesdeFoto(
 
 /** Las pendientes que le tocan a quien pregunta. */
 export async function pendientes(alcance: Alcance): Promise<Captura[]> {
-  return soloDeSucursal(await repo.findPendientes(), alcance)
+  // Las alertas se calculan con TODAS las pendientes, no solo las visibles: una
+  // foto repetida subida desde otra sucursal sigue siendo repetida.
+  const todas = await repo.findPendientes()
+  await calcularAlertas(todas)
+  return soloDeSucursal(todas, alcance)
 }
 
 async function exigir(id: number, alcance: Alcance): Promise<Captura> {

@@ -32,6 +32,7 @@ export interface Captura {
   vale_numero:  string | null
   vale_id:      number | null
   vale_folio:   string | null
+  vale_fecha:   string | null
   /** El vale ya lo gastó otra recarga (capturada a mano): la captura sobra. */
   vale_usado:   boolean
   vehiculo_id:  number | null
@@ -41,6 +42,23 @@ export interface Captura {
   recarga_id:   number | null
   /** Días desde que llegó. */
   dias:         number
+  /** Lo que conviene mirar antes de aprobar: repetida, ya registrada, lectura dudosa. */
+  alertas:      AlertaCaptura[]
+}
+
+export interface AlertaCaptura {
+  tipo: 'repetida_en_bandeja' | 'ya_registrada' | 'posible_registrada'
+      | 'vale_otra_unidad' | 'fecha_vale' | 'precio_raro'
+  /** Grave: casi seguro sobra o está mal ligada. */
+  grave: boolean
+  mensaje: string
+  recarga_id?: number
+  captura_id?: number
+}
+
+/** Las alertas que dicen "esta carga ya está": se ofrecen para descartar de un clic. */
+export function esRepetida(a: AlertaCaptura): boolean {
+  return a.grave && (a.tipo === 'repetida_en_bandeja' || a.tipo === 'ya_registrada')
 }
 
 /** A los cuántos días sin vale se marca en rojo: el encargado tarda uno, rara vez dos. */

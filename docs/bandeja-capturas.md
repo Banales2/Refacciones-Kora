@@ -44,6 +44,38 @@ foto ─► se lee (lecturaTicketService) ─► captura pendiente
 - **La foto se guarda solo mientras está pendiente.** Al aprobar o descartar se
   borra (NULL): solo sirve para revisar.
 
+## Repetidas y lecturas dudosas
+
+Avisos en la tarjeta (`capturasAlertas.ts`). En rojo los graves, que traen el
+botón **"Descartar: ya está registrada"**; en naranja los que solo hay que
+mirar. También salen arriba del formulario al revisar.
+
+**Evidencia repetida (error humano)**
+
+| Caso | Cómo se reconoce | |
+|---|---|---|
+| La misma foto otra vez | Huella SHA-256 de los bytes (migración **084**). Se rechaza al subirla, **antes de leerla**: no se paga la lectura | bloquea |
+| Otra toma del mismo ticket en la bandeja | Mismo despacho, o mismos litros + importe + fecha + hora | grave |
+| Ya registrada como recarga | Mismo despacho en la gasolinera; o despacho casi igual con litros/importe que cuadran; o mismos litros + importe + día **en la misma unidad** | grave |
+| Mismos litros e importe ese día, otra unidad | Las cargas de $1,000 se repiten entre unidades | aviso |
+
+**Lectura dudosa (error de la IA)**
+
+| Caso | Cómo se reconoce | |
+|---|---|---|
+| Vale mal leído → ligada al vale de otra unidad | Las placas de la foto son de otra unidad que la del vale. Solo aviso: Servigaso imprime las placas de la cuenta | aviso |
+| Ticket anterior al vale | No se puede cargar antes de recibir el vale | grave |
+| Ticket muy posterior al vale (más de 7 días) | | aviso |
+| Precio por litro fuera de $15 a $40 | Litros o importe mal leídos | aviso |
+
+Las alertas se calculan con todas las pendientes, también las de otras
+sucursales: una foto repetida sigue siéndolo aunque la haya subido otro patio.
+
+**Candado en la API**: un despacho no se registra dos veces en la misma
+gasolinera (`recargasService.validarDespachos`), venga la recarga de la bandeja,
+del formulario o de una corrección. Ni dos tickets de la misma recarga con el
+mismo despacho.
+
 ## Correcciones
 
 `correccion` (JSON) guarda lo que se corrigió, aparte de lo leído, para que

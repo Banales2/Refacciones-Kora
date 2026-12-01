@@ -1,5 +1,7 @@
 import * as repo from '../repositories/recargasRepo'
 import * as vehiculosRepo from '../repositories/vehiculosRepo'
+import * as capturasRepo from '../repositories/capturasRepo'
+import { normalizarDespacho } from '../shared/despacho'
 import * as facturasGasolinaRepo from '../repositories/facturasGasolinaRepo'
 import type { RecargaConGasolinera, RecargaConVehiculo } from '../repositories/recargasRepo'
 import type { Alcance } from '../shared/alcance'
@@ -80,6 +82,7 @@ export async function create(
   vehiculoId: number, data: RecargaCreate, capturadoPor: string,
 ): Promise<RecargaConGasolinera> {
   await validarKmPorFecha(vehiculoId, data.fecha, data.kilometraje)
+  await validarDespachos(data.gasolinera_id, data.tickets)
   const producto = await productoPara(vehiculoId, data.producto)
   const corregirVale = await validarVale(data.vale_id, vehiculoId, undefined, data.corregir_vale)
   let recarga: RecargaConGasolinera
@@ -133,6 +136,9 @@ export async function update(
 
   const tickets = resolverTickets(actual, data)
   await protegerCuadre(actual, data, tickets)
+  if (data.tickets && !actual.emergencia) {
+    await validarDespachos(data.gasolinera_id ?? actual.gasolinera_id, data.tickets, id)
+  }
   // Solo si cambia la lectura o la fecha: corregir el costo de una recarga
   // vieja que ya estaba chueca no tiene por qué exigir arreglar el kilometraje.
   // Se compara contra lo guardado y no contra lo que viene, porque el
@@ -161,6 +167,32 @@ export async function update(
     )
   }
   return result
+}
+
+/**
+ * Un número de despacho es una sola carga en su gasolinera: registrarlo dos
+ * veces es la misma carga capturada dos veces (la foto que llegó por dos
+ * lados, o la recarga que alguien ya había tecleado). Se compara sin ceros a la
+ * izquierda ni sufijo (`normalizarDespacho`). `excluir`: al corregir, la propia
+ * recarga no choca consigo.
+ */
+async function validarDespachos(
+  gasolineraId: number | null, tickets: TicketRecarga[], excluir?: number,
+): Promise<void> {
+  if (gasolineraId == null) return
+  const propios = tickets.map((t) => normalizarDespacho(t.despacho)).filter((d): d is string => !!d)
+  if (new Set(propios).size !== propios.length) {
+    throw new ValidationError('Dos tickets de esta recarga traen el mismo número de despacho.')
+  }
+  for (const d of propios) {
+    const choque = (await capturasRepo.ticketsConDespacho(gasolineraId, d))
+      .find((t) => normalizarDespacho(t.despacho) === d && t.recarga_id !== excluir)
+    if (choque) {
+      throw new ConflictError(
+        `El despacho ${d} ya está registrado en la recarga del ${choque.fecha} de ${choque.vehiculo}. `
+        + 'Si es la misma carga, no la registres otra vez; si es otra, revisa el número.')
+    }
+  }
 }
 
 // Los tickets que deben quedar, o undefined si la edición no los toca.

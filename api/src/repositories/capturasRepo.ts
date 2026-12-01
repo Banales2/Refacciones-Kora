@@ -39,6 +39,8 @@ export interface Captura {
   vale_numero:   string | null
   vale_id:       number | null
   vale_folio:    string | null
+  /** La fecha del vale registrado: un ticket no puede ser de antes. */
+  vale_fecha:    string | null
   /** El vale ya lo gastó otra recarga (capturada a mano): la captura sobra. */
   vale_usado:    boolean
   vehiculo_id:   number | null
@@ -48,6 +50,26 @@ export interface Captura {
   recarga_id:    number | null
   /** Días desde que llegó, en hora de México. */
   dias:          number
+  /** Lo que conviene mirar antes de aprobar; ver `capturasService.alertas`. */
+  alertas:       AlertaCaptura[]
+}
+
+/**
+ * Por qué una captura merece una segunda mirada. Dos familias:
+ *
+ * - Evidencia repetida (error humano): la misma carga ya está en la bandeja o
+ *   ya es recarga.
+ * - Lectura dudosa (error de la IA): el número de vale la ligó a otra unidad,
+ *   la fecha no cuadra con el vale, el precio por litro es absurdo.
+ */
+export interface AlertaCaptura {
+  tipo: 'repetida_en_bandeja' | 'ya_registrada' | 'posible_registrada'
+      | 'vale_otra_unidad' | 'fecha_vale' | 'precio_raro'
+  /** Grave: casi seguro sobra o está mal ligada. Las demás son para mirar. */
+  grave: boolean
+  mensaje: string
+  recarga_id?: number
+  captura_id?: number
 }
 
 const SELECT_CAPTURA = `
@@ -57,6 +79,7 @@ const SELECT_CAPTURA = `
          COALESCE(cr.sucursal_id, vg.sucursal_id) AS sucursal_id,
          cr.lectura, cr.correccion, cr.corregida_en,
          cr.vale_numero, cr.vale_id, vg.folio AS vale_folio,
+         CONVERT(char(10), vg.fecha, 23) AS vale_fecha,
          CAST(CASE WHEN EXISTS (
            SELECT 1 FROM recargas_combustible rc
            WHERE rc.vale_id = cr.vale_id AND rc.archivado_en IS NULL
@@ -81,6 +104,7 @@ const SELECT_CAPTURA = `
 function aCaptura(row: Record<string, unknown>): Captura {
   return {
     ...row,
+    alertas: [],
     lectura: JSON.parse(row.lectura as string),
     correccion: row.correccion ? JSON.parse(row.correccion as string) : null,
   } as Captura
@@ -134,7 +158,7 @@ export async function create(d: {
   creadoPor: string; origen: 'app' | 'whatsapp'; telefono: string | null
   conductorId: number | null; sucursalId: number | null
   lectura: LecturaTicket; valeNumero: string | null
-  foto: Buffer | null; fotoTipo: string | null
+  foto: Buffer | null; fotoTipo: string | null; fotoHash: string | null
 }): Promise<number> {
   const pool = await getPool()
   const r = await pool.request()
@@ -147,11 +171,12 @@ export async function create(d: {
     .input('vale_numero', sql.NVarChar(30), d.valeNumero)
     .input('foto',       sql.VarBinary(sql.MAX), d.foto)
     .input('foto_tipo',  sql.NVarChar(20),  d.fotoTipo)
+    .input('foto_hash',  sql.Char(64),      d.fotoHash)
     .query(`
       INSERT INTO capturas_recarga
-        (creado_por, origen, telefono, conductor_id, sucursal_id, lectura, vale_numero, foto, foto_tipo)
+        (creado_por, origen, telefono, conductor_id, sucursal_id, lectura, vale_numero, foto, foto_tipo, foto_hash)
       OUTPUT INSERTED.id
-      VALUES (@creado_por, @origen, @telefono, @conductor, @sucursal, @lectura, @vale_numero, @foto, @foto_tipo)`)
+      VALUES (@creado_por, @origen, @telefono, @conductor, @sucursal, @lectura, @vale_numero, @foto, @foto_tipo, @foto_hash)`)
   return r.recordset[0].id as number
 }
 
@@ -221,4 +246,73 @@ export async function descartar(id: number, motivo: string | null, quien: string
           resuelta_en = SYSUTCDATETIME(), resuelta_por = @quien
       WHERE id = @id AND estado = 'pendiente'`)
   return (r.rowsAffected[0] ?? 0) > 0
+}
+
+/**
+ * La captura con esta misma foto (byte por byte), pendiente o aprobada. Las
+ * descartadas no cuentan: si se descartó por error, se puede volver a subir.
+ */
+export async function findPorHuella(hash: string): Promise<{ id: number; estado: EstadoCaptura; recarga_id: number | null } | null> {
+  const pool = await getPool()
+  const r = await pool.request()
+    .input('hash', sql.Char(64), hash)
+    .query(`SELECT TOP 1 id, estado, recarga_id FROM capturas_recarga
+            WHERE foto_hash = @hash AND estado <> 'descartada'
+            ORDER BY CASE estado WHEN 'pendiente' THEN 0 ELSE 1 END, id DESC`)
+  return r.recordset[0] ?? null
+}
+
+/** Un ticket ya registrado como recarga, para buscar la carga repetida. */
+export interface TicketRegistrado {
+  recarga_id:    number
+  fecha:         string
+  vehiculo_id:   number
+  vehiculo:      string
+  gasolinera_id: number | null
+  litros:        number
+  costo:         number
+  despacho:      string | null
+}
+
+/**
+ * Los tickets de recargas vigentes entre dos fechas. Es poco: unas decenas por
+ * día en toda la flota, así que la comparación fina se hace en el servicio.
+ */
+export async function ticketsEntre(desde: string, hasta: string): Promise<TicketRegistrado[]> {
+  const pool = await getPool()
+  const r = await pool.request()
+    .input('desde', sql.Date, desde)
+    .input('hasta', sql.Date, hasta)
+    .query(`
+      SELECT rc.id AS recarga_id, CONVERT(char(10), rc.fecha, 23) AS fecha,
+             rc.vehiculo_id,
+             CONCAT(m.marca, ' ', m.nombre, ' · ', COALESCE(NULLIF(v.placas, ''), v.numero_serie)) AS vehiculo,
+             rc.gasolinera_id, t.litros, t.costo, t.despacho
+      FROM recargas_combustible_tickets t
+      JOIN recargas_combustible rc ON rc.id = t.recarga_id
+      JOIN vehiculos v ON v.id = rc.vehiculo_id
+      JOIN modelos   m ON m.id = v.modelo_id
+      WHERE rc.archivado_en IS NULL
+        AND CAST(rc.fecha AS date) BETWEEN @desde AND @hasta`)
+  return r.recordset.map((t) => ({ ...t, litros: Number(t.litros), costo: Number(t.costo) }))
+}
+
+/** Los tickets vigentes de una gasolinera cuyo despacho contiene estos dígitos. */
+export async function ticketsConDespacho(gasolineraId: number, digitos: string): Promise<TicketRegistrado[]> {
+  const pool = await getPool()
+  const r = await pool.request()
+    .input('g', sql.Int, gasolineraId)
+    .input('d', sql.NVarChar(30), digitos)
+    .query(`
+      SELECT rc.id AS recarga_id, CONVERT(char(10), rc.fecha, 23) AS fecha,
+             rc.vehiculo_id,
+             CONCAT(m.marca, ' ', m.nombre, ' · ', COALESCE(NULLIF(v.placas, ''), v.numero_serie)) AS vehiculo,
+             rc.gasolinera_id, t.litros, t.costo, t.despacho
+      FROM recargas_combustible_tickets t
+      JOIN recargas_combustible rc ON rc.id = t.recarga_id
+      JOIN vehiculos v ON v.id = rc.vehiculo_id
+      JOIN modelos   m ON m.id = v.modelo_id
+      WHERE rc.archivado_en IS NULL AND rc.gasolinera_id = @g
+        AND t.despacho LIKE '%' + @d + '%'`)
+  return r.recordset.map((t) => ({ ...t, litros: Number(t.litros), costo: Number(t.costo) }))
 }

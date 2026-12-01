@@ -16,7 +16,7 @@ import {
 import { IconCamera, IconClipboard, IconPencil, IconTrash, IconCheck, IconX } from '@tabler/icons-react'
 import {
   useCapturas, useSubirCaptura, useCorregirCaptura, useDescartarCaptura, useAprobarCapturas,
-  lecturaEfectiva, urlFotoCaptura, DIAS_ALERTA_SIN_VALE,
+  lecturaEfectiva, urlFotoCaptura, DIAS_ALERTA_SIN_VALE, esRepetida,
   type Captura, type CorreccionCaptura,
 } from '../hooks/useCapturas'
 import { useValesGasolina } from '../hooks/useValesGasolina'
@@ -150,6 +150,7 @@ function FilaCaptura({ c, puedeAprobar }: { c: Captura; puedeAprobar: boolean })
   const [vale, setVale] = useState(c.vale_numero ?? '')
   const [verFoto, setVerFoto] = useState(false)
   const lista = cambios(c)
+  const repetida = c.alertas.find(esRepetida)
 
   return (
     <Group align="flex-start" wrap="nowrap" gap="sm">
@@ -166,6 +167,19 @@ function FilaCaptura({ c, puedeAprobar }: { c: Captura; puedeAprobar: boolean })
           <Text size="xs" c="orange.8" fw={500}>
             {c.origen === 'whatsapp' ? 'Corregido por el chofer' : 'Corregido'}: {lista.join(' · ')}
           </Text>
+        )}
+        {/* Lo que puede estar repetido o mal leído va primero y en color: es
+            lo que hay que mirar antes de aprobar. */}
+        {c.alertas.map((a, i) => (
+          <Text key={`a${i}`} size="xs" c={a.grave ? 'red.7' : 'orange.8'} fw={500}>⚠ {a.mensaje}</Text>
+        ))}
+        {repetida && puedeAprobar && (
+          <Button
+            size="compact-xs" variant="light" color="red" w="fit-content" loading={descartar.isPending}
+            onClick={() => descartar.mutate({ id: c.id, motivo: repetida.mensaje.slice(0, 200) })}
+          >
+            Descartar: ya está registrada
+          </Button>
         )}
         {c.lectura.avisos.map((a, i) => <Text key={i} size="xs" c="dimmed">• {a}</Text>)}
         {editandoVale ? (
@@ -234,6 +248,7 @@ function RevisarModal({ capturas, onClose }: { capturas: Captura[]; onClose: () 
   // mientras se revisa.
   const lecturas = useMemo(() => capturas.map(lecturaEfectiva), [capturas])
   const notas = capturas.flatMap((c) => c.correccion?.nota ? [c.correccion.nota] : [])
+  const alertas = capturas.flatMap((c) => c.alertas)
 
   return (
     <Modal opened onClose={onClose} size="xl" title={`Revisar vale ${vale?.folio ?? ''}`}>
@@ -245,6 +260,14 @@ function RevisarModal({ capturas, onClose }: { capturas: Captura[]; onClose: () 
             </a>
           ))}
         </SimpleGrid>
+        {alertas.length > 0 && (
+          <Alert
+            color={alertas.some((a) => a.grave) ? 'red' : 'yellow'} p="xs"
+            title={alertas.some((a) => a.grave) ? 'Antes de aprobar: puede estar repetida o mal leída' : 'Revisa'}
+          >
+            {alertas.map((a, i) => <Text key={i} size="sm">• {a.mensaje}</Text>)}
+          </Alert>
+        )}
         {notas.length > 0 && (
           <Alert color="orange" p="xs" title="El chofer dijo">
             {notas.map((n, i) => <Text key={i} size="sm">{n}</Text>)}
@@ -316,6 +339,7 @@ export default function CapturasPendientes() {
               {listas.map((grupo) => {
                 const c0 = grupo[0]
                 const usado = grupo.some((c) => c.vale_usado)
+                const grave = grupo.some((c) => c.alertas.some((a) => a.grave))
                 const sinTicket = !grupo.some((c) => {
                   const l = lecturaEfectiva(c)
                   return l.litros != null || l.importe != null
@@ -329,8 +353,8 @@ export default function CapturasPendientes() {
                           <Text size="sm" c="dimmed">{c0.vehiculo ?? '—'} · {c0.conductor ?? '—'}</Text>
                         </Stack>
                         {puedeAprobar && !usado && (
-                          <Button size="xs" onClick={() => setRevisando(grupo)}>
-                            Revisar y aprobar
+                          <Button size="xs" color={grave ? 'orange' : undefined} onClick={() => setRevisando(grupo)}>
+                            {grave ? 'Revisar con cuidado' : 'Revisar y aprobar'}
                           </Button>
                         )}
                       </Group>
