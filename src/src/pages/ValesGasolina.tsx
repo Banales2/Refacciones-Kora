@@ -41,6 +41,8 @@ import { useSucursales } from '../hooks/useSucursales'
 import { FechaInput } from '../components/FechaInput'
 import { CODIGO, FOLIO_VALE, FOLIO_VALE_MENSAJE, limpiarFolioVale } from '../lib/validaciones'
 import NuevoConductorModal from '../components/NuevoConductorModal'
+import LeerTicketBoton from '../components/LeerTicketBoton'
+import type { LecturaTicket } from '../hooks/useRecargas'
 import SelectCatalogo from '../components/SelectCatalogo'
 import RecargasFlota from '../components/RecargasFlota'
 import ReporteValesSinUsarModal from '../components/ReporteValesSinUsarModal'
@@ -254,6 +256,45 @@ function ValeForm({
     form.setFieldValue('conductor_id', String(conductor.id))
   }
 
+  // ── Lo leído de la foto del vale ──
+  //
+  // Solo LLENA lo que sigue vacío; quien captura revisa contra el papel y
+  // guarda. Chofer, unidad y sucursal solo vienen si la API encontró UNO en el
+  // catálogo; si no, se dice qué decía el vale para buscarlo a mano.
+  const [lectura, setLectura] = useState<{ avisos: string[]; error: string | null } | null>(null)
+
+  function aplicarLectura(l: LecturaTicket) {
+    if (l.contenido === 'ticket') {
+      setLectura({ avisos: [], error: 'Esa es la foto del ticket de la bomba; para el vale, elige la foto del vale.' })
+      return
+    }
+    const avisos = [...l.avisos]
+    if (l.vale_folio && !form.values.folio) {
+      // Con las letras tapadas solo se ve el número: no se completa el prefijo
+      // a ciegas, porque cada sucursal tiene el suyo.
+      if (FOLIO_VALE.test(l.vale_folio)) form.setFieldValue('folio', l.vale_folio)
+      else avisos.push(`En el vale se lee el número ${l.vale_folio}, sin las letras: escribe el folio completo.`)
+    }
+    if (!form.values.conductor_id) {
+      if (l.conductor_id != null) form.setFieldValue('conductor_id', String(l.conductor_id))
+      else if (l.vale_chofer) avisos.push(`Chofer en el vale: ${l.vale_chofer}. Búscalo o dalo de alta.`)
+    }
+    if (!form.values.vehiculo_id) {
+      if (l.vehiculo_id != null) {
+        form.setFieldValue('vehiculo_id', String(l.vehiculo_id))
+        setEtiquetaSeleccionado(l.vehiculo_label ?? '')
+      } else {
+        avisos.push('No se encontró la unidad por las placas o la serie del vale: elígela a mano.')
+      }
+    }
+    if (eligeSucursal && !form.values.sucursal_id && l.sucursal_id != null) {
+      form.setFieldValue('sucursal_id', String(l.sucursal_id))
+    }
+    const fecha = l.vale_fecha ?? l.fecha
+    if (fecha && esAlta && form.values.fecha === hoy) form.setFieldValue('fecha', fecha)
+    setLectura({ avisos, error: null })
+  }
+
   return (
     <>
       <form
@@ -267,6 +308,26 @@ function ValeForm({
         }))}
       >
         <Stack gap="sm">
+          {esAlta && (
+            <Group justify="flex-end">
+              <LeerTicketBoton
+                label="Leer foto del vale"
+                onLeido={aplicarLectura}
+                onError={(m) => setLectura({ avisos: [], error: m })}
+              />
+            </Group>
+          )}
+          {lectura?.error && (
+            <Alert color="red" p="xs" withCloseButton onClose={() => setLectura(null)}>
+              <Text size="xs">{lectura.error}</Text>
+            </Alert>
+          )}
+          {lectura && !lectura.error && (
+            <Alert color={lectura.avisos.length ? 'yellow' : 'blue'} p="xs" withCloseButton onClose={() => setLectura(null)}>
+              <Text size="xs">Se llenó con lo leído del vale. Revísalo contra el papel antes de guardar.</Text>
+              {lectura.avisos.map((a, k) => <Text key={k} size="xs">• {a}</Text>)}
+            </Alert>
+          )}
           {/* El folio es el número impreso en el vale de papel: se captura, no
               se genera, y no se repite entre vales. */}
           <TextInput

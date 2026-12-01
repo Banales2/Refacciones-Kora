@@ -267,24 +267,34 @@ export function RecargaForm({
   const [lectura, setLectura] = useState<{ avisos: string[]; error: string | null; leidos: number } | null>(null)
 
   function aplicarLectura(l: LecturaTicket) {
-    const vacio = (t: TicketFormValues) => t.litros === '' && t.costo === ''
-    let i = form.values.tickets.findIndex(vacio)
     const avisos = [...l.avisos]
-    if (i === -1) {
-      if (form.values.tickets.length >= TICKETS_MAX) {
-        setLectura({ avisos: [], error: `Ya hay ${TICKETS_MAX} tickets capturados; quita uno para leer otro.`, leidos: 0 })
-        return
+    // La foto puede ser solo del vale: entonces no hay ticket que llenar, solo
+    // el vale, el km y el producto. Los litros escritos en el vale no cuentan:
+    // los que valen son los del ticket de la bomba.
+    const traeTicket = l.litros != null || l.importe != null
+    if (traeTicket) {
+      const vacio = (t: TicketFormValues) => t.litros === '' && t.costo === ''
+      let i = form.values.tickets.findIndex(vacio)
+      if (i === -1) {
+        if (form.values.tickets.length >= TICKETS_MAX) {
+          setLectura({ avisos: [], error: `Ya hay ${TICKETS_MAX} tickets capturados; quita uno para leer otro.`, leidos: 0 })
+          return
+        }
+        i = form.values.tickets.length
+        form.insertListItem('tickets', TICKET_VACIO)
       }
-      i = form.values.tickets.length
-      form.insertListItem('tickets', TICKET_VACIO)
+      if (l.litros != null)  form.setFieldValue(`tickets.${i}.litros`, l.litros)
+      if (l.importe != null) form.setFieldValue(`tickets.${i}.costo`, l.importe)
+      if (l.despacho)        form.setFieldValue(`tickets.${i}.despacho`, l.despacho)
+      if (l.hora)            form.setFieldValue(`tickets.${i}.hora`, l.hora)
+    } else if (l.contenido === 'vale') {
+      avisos.push('Era la foto del vale: falta leer la del ticket de la bomba para los litros y el costo.')
     }
-    if (l.litros != null)  form.setFieldValue(`tickets.${i}.litros`, l.litros)
-    if (l.importe != null) form.setFieldValue(`tickets.${i}.costo`, l.importe)
-    if (l.despacho)        form.setFieldValue(`tickets.${i}.despacho`, l.despacho)
-    if (l.hora)            form.setFieldValue(`tickets.${i}.hora`, l.hora)
 
-    // Lo de la recarga entera, solo si sigue vacío o en su valor de inicio.
-    if (l.fecha && initial === undefined && form.values.fecha === hoy) form.setFieldValue('fecha', l.fecha)
+    // Lo de la recarga entera, solo si sigue vacío o en su valor de inicio. La
+    // fecha del ticket manda; la del vale solo si no hubo ticket.
+    const fechaLeida = l.fecha ?? l.vale_fecha
+    if (fechaLeida && initial === undefined && form.values.fecha === hoy) form.setFieldValue('fecha', fechaLeida)
     if (l.gasolinera_id != null && !form.values.gasolinera_id) {
       form.setFieldValue('gasolinera_id', String(l.gasolinera_id))
     } else if (l.gasolinera_id == null && l.estacion && !form.values.gasolinera_id) {
@@ -313,7 +323,8 @@ export function RecargaForm({
           : `En la foto sale el vale ${l.vale_folio}, pero no está entre los vales libres de esta unidad.`)
       }
     }
-    const leidos = [l.litros, l.importe, l.despacho, l.hora, l.fecha].filter((x) => x != null).length
+    const leidos = [l.litros, l.importe, l.despacho, l.hora, fechaLeida, l.vale_folio, l.kilometraje]
+      .filter((x) => x != null).length
     setLectura({ avisos, error: null, leidos })
   }
 
@@ -412,7 +423,7 @@ export function RecargaForm({
             <Alert color={lectura.avisos.length ? 'yellow' : 'blue'} p="xs" withCloseButton onClose={() => setLectura(null)}>
               <Text size="xs">
                 {lectura.leidos
-                  ? 'Se llenó con lo leído del ticket. Revísalo contra la foto antes de guardar.'
+                  ? 'Se llenó con lo leído de la foto. Revísalo contra el papel antes de guardar.'
                   : 'No se pudo leer nada útil de la foto. Captúralo a mano.'}
               </Text>
               {lectura.avisos.map((a, k) => <Text key={k} size="xs">• {a}</Text>)}

@@ -11,7 +11,7 @@
 // No reduce la foto como la pantalla: las de WhatsApp ya vienen chicas.
 const fs = require('fs')
 const path = require('path')
-const { leerTicket } = require('../dist/src/services/lecturaTicketService')
+const { leerTicket, SIN_CATALOGO } = require('../dist/src/services/lecturaTicketService')
 
 const TIPOS = { '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp' }
 
@@ -29,9 +29,12 @@ async function main() {
     const inicio = Date.now()
     try {
       // Sin catálogo: la gasolinera se reporta por permiso y nombre leídos.
-      const l = await leerTicket(datos, TIPOS[path.extname(f).toLowerCase()], async () => null)
+      const l = await leerTicket(datos, TIPOS[path.extname(f).toLowerCase()], SIN_CATALOGO)
       const s = ((Date.now() - inicio) / 1000).toFixed(1)
-      console.log(`── ${f}  (${s} s)`)
+      console.log(`── ${f}  (${s} s) · ${l.contenido}`)
+      if (l.contenido !== 'ticket') {
+        console.log(`   VALE ${l.vale_folio ?? '¿folio?'} · ${l.vale_fecha ?? '¿fecha?'} · suc. ${l.vale_sucursal ?? '—'} · chofer ${l.vale_chofer ?? '—'}`)
+      }
       console.log(`   ${l.fecha ?? '¿fecha?'} ${l.hora ?? ''} · ${l.estacion ?? '¿estación?'} · permiso ${l.permiso_cre ?? '—'}`)
       console.log(`   ${l.producto ?? '¿producto?'} · ${l.litros ?? '¿?'} L · $${l.importe ?? '¿?'} · despacho ${l.despacho ?? '—'}`)
       console.log(`   km ${l.kilometraje ?? '—'} · placas ${l.placas ?? '—'} · vale ${l.vale_folio ?? '—'}`)

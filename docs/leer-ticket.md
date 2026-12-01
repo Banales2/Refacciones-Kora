@@ -29,6 +29,25 @@ foto ─► pantalla la reduce (1600 px, JPEG) ─► POST /api/recargas/leer-ti
 Nunca pisa lo ya tecleado. Lo que no se distingue se deja vacío con un aviso, en
 vez de adivinarlo. Si litros × precio no da el importe, también avisa.
 
+## Fotos del vale
+
+Los choferes mandan una foto del ticket, una del vale azul de la empresa, o una
+de los dos juntos. El lector dice cuál era (`contenido`: ticket, vale o ambos):
+
+- **En la recarga**, una foto solo del vale elige el vale (por su folio, entre
+  los libres de la unidad) y llena km, producto y fecha, pero **no crea un
+  ticket**: los litros que vale son los de la bomba. Avisa que falta la foto
+  del ticket.
+- **En Vales de gasolina**, "Leer foto del vale" llena el folio (solo si se ve
+  completo, con sus letras), el chofer, la unidad, la sucursal y la fecha.
+  - Chofer: el nombre escrito a mano contra el catálogo; coincide si todas las
+    palabras del nombre más corto están en el otro (mínimo dos).
+  - Unidad: por las placas del vale o del ticket, o por los últimos dígitos de
+    la serie ("No. SERIE 237"). Si las placas del vale y del ticket no
+    coinciden, avisa.
+  - Sucursal: "SUCURSAL VALLARTA" contra el catálogo.
+  - Todo solo si coincide **uno**; si no, dice qué decía el vale para buscarlo.
+
 ## Despacho: conciliación exacta
 
 El **número de despacho** del ticket es el mismo que el XML de la factura trae

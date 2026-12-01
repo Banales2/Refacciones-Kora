@@ -402,6 +402,35 @@ export async function fijarKilometraje(vehiculoId: number, km: number): Promise<
     .query(`UPDATE ${tabla} SET kilometraje=@km WHERE vehiculo_id=@vid`)
 }
 
+/** Una unidad encontrada por lo que trae escrito un vale. */
+export interface VehiculoEncontrado {
+  id: number; marca: string; modelo: string; placas: string | null; serie: string
+}
+
+/**
+ * Las unidades con estas placas (sin guiones ni espacios), o cuya serie
+ * termina en estos dígitos: en el vale se escribe a mano "No. SERIE 237", que
+ * son los últimos del VIN o el número económico. Para la lectura de la foto
+ * del vale, que solo propone si sale UNA.
+ */
+export async function buscarPorPlacasOSerie(
+  placas: string | null, finSerie: string | null,
+): Promise<{ porPlacas: VehiculoEncontrado[]; porSerie: VehiculoEncontrado[] }> {
+  const pool = await getPool()
+  const cols = `v.id, m.marca, m.nombre AS modelo, v.placas, v.numero_serie AS serie`
+  const sinSignos = `REPLACE(REPLACE(REPLACE(UPPER(v.placas), '-', ''), ' ', ''), '.', '')`
+  const r = await pool.request()
+    .input('placas', sql.NVarChar(20), placas)
+    .input('serie',  sql.NVarChar(20), finSerie)
+    .query(`
+      SELECT ${cols} FROM vehiculos v JOIN modelos m ON m.id = v.modelo_id
+      WHERE @placas IS NOT NULL AND ${sinSignos} = @placas;
+      SELECT ${cols} FROM vehiculos v JOIN modelos m ON m.id = v.modelo_id
+      WHERE @serie IS NOT NULL AND v.numero_serie LIKE '%' + @serie;`)
+  const sets = r.recordsets as unknown as VehiculoEncontrado[][]
+  return { porPlacas: sets[0] ?? [], porSerie: sets[1] ?? [] }
+}
+
 /**
  * Se corrigió a la baja una lectura (recarga, servicio) que había subido el
  * odómetro: el dedazo de 1,000,000 que se quedaba para siempre. Solo lo baja si

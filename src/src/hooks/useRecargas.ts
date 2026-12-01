@@ -236,6 +236,8 @@ export function useRestaurarRecarga() {
 
 /** Lo que la API leyó del ticket. Cada campo puede venir null: no se distinguió. */
 export interface LecturaTicket {
+  /** Qué traía la foto: el ticket de la bomba, el vale de la empresa, o los dos. */
+  contenido:     'ticket' | 'vale' | 'ambos'
   fecha:         string | null
   hora:          string | null
   litros:        number | null
@@ -249,6 +251,14 @@ export interface LecturaTicket {
   estacion:      string | null
   permiso_cre:   string | null
   gasolinera_id: number | null
+  vale_fecha:    string | null
+  vale_chofer:   string | null
+  vale_sucursal: string | null
+  /** Chofer, unidad y sucursal del vale encontrados en el catálogo (solo si fue uno). */
+  conductor_id:  number | null
+  vehiculo_id:   number | null
+  vehiculo_label: string | null
+  sucursal_id:   number | null
   avisos:        string[]
 }
 

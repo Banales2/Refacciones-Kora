@@ -2,73 +2,93 @@ import Anthropic from '@anthropic-ai/sdk'
 import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod'
 import { z } from 'zod'
 import * as gasolinerasRepo from '../repositories/gasolinerasRepo'
+import * as conductoresRepo from '../repositories/conductoresRepo'
+import * as sucursalesRepo from '../repositories/sucursalesRepo'
+import * as vehiculosRepo from '../repositories/vehiculosRepo'
 import { AppError, ValidationError } from '../shared/errors'
 import { fechaMexico } from '../shared/fechaMexico'
 import { KM_MAX } from '../schemas/common'
 
 /**
- * Lee la foto del ticket de la bomba y devuelve sus datos para LLENAR el
- * formulario de la recarga. No guarda nada: quien captura revisa, completa
- * chofer y vale, y guarda por el camino de siempre, con todas sus validaciones.
+ * Lee la foto de un ticket de la bomba, de un vale de gasolina de la empresa, o
+ * de los dos juntos —los choferes mandan por WhatsApp una foto de cada uno, o
+ * una de ambos— y devuelve sus datos para LLENAR un formulario: el de la
+ * recarga o el del vale. No guarda nada: quien captura revisa y guarda por el
+ * camino de siempre, con todas sus validaciones.
  *
  * Lo que trae el ticket y la factura no: la hora y el número de despacho. El
  * despacho es con lo que el renglón de la factura casa exacto (migración 082).
  *
  * Cada campo puede venir null: lo que no se lee con claridad se deja vacío en
  * vez de adivinarlo. Un número inventado que nadie revisa es peor que un campo
- * en blanco que obliga a mirar el papel.
+ * en blanco que obliga a mirar el papel. Lo mismo con el catálogo: chofer,
+ * unidad, sucursal y gasolinera solo se proponen si coincide UNO.
  */
 
 // Lo que se le pide al modelo. Todo nullable: es la forma de decir "no se ve".
 const LecturaModelo = z.object({
-  es_ticket_combustible: z.boolean()
-    .describe('true si la imagen es un ticket o comprobante de una carga de combustible en bomba'),
-  fecha: z.string().nullable().describe('Fecha de la carga, YYYY-MM-DD'),
+  contenido: z.enum(['ticket', 'vale', 'ambos', 'otro'])
+    .describe('ticket = solo el ticket de la bomba; vale = solo el vale de la empresa; ambos; otro = ninguno'),
+  // ── Del ticket de la bomba ──
+  fecha: z.string().nullable().describe('Fecha de la carga según el ticket, YYYY-MM-DD'),
   hora: z.string().nullable().describe('Hora de la carga, HH:MM en 24 horas'),
-  litros: z.number().nullable().describe('Litros despachados, con todos los decimales impresos'),
-  importe: z.number().nullable().describe('Total pagado en pesos, con IVA'),
+  litros: z.number().nullable().describe('Litros despachados según el ticket, con todos los decimales impresos'),
+  importe: z.number().nullable().describe('Total pagado en pesos según el ticket, con IVA'),
   precio_litro: z.number().nullable().describe('Precio por litro impreso'),
   producto: z.enum(['Diesel', 'Magna', 'Premium']).nullable()
-    .describe('Diesel; Magna = gasolina regular/verde; Premium = roja'),
+    .describe('Del ticket; si no hay ticket, la casilla marcada en el vale'),
   despacho: z.string().nullable()
     .describe('Número de la venta: "Secuencia" o "Ticket"/"No. TICKET", tal como está impreso'),
   permiso_cre: z.string().nullable()
     .describe('Permiso de la CRE de la estación, p. ej. PL/12345/EXP/ES/2016'),
   estacion: z.string().nullable().describe('Nombre comercial o razón social de la estación'),
   kilometraje: z.number().nullable()
-    .describe('Kilometraje u odómetro del ticket, o el escrito a mano en el vale de la empresa; null si no aparece'),
-  placas: z.string().nullable().describe('Placas si el ticket las trae impresas'),
+    .describe('Kilometraje u odómetro del ticket, o el escrito a mano en el vale; null si no aparece'),
+  placas: z.string().nullable().describe('Placas impresas en el ticket'),
+  // ── Del vale de gasolina de la empresa ──
   vale_folio: z.string().nullable()
-    .describe('Folio impreso del vale de gasolina de Transportes Kora Express si aparece en la foto, p. ej. "SV-0020"'),
+    .describe('Folio impreso en rojo del vale, p. ej. "SV-0020"; solo el número si las letras están tapadas'),
+  vale_fecha: z.string().nullable().describe('Fecha escrita en el vale, YYYY-MM-DD'),
+  vale_sucursal: z.string().nullable().describe('Sucursal impresa en el vale, p. ej. "Vallarta"'),
+  vale_chofer: z.string().nullable().describe('Nombre del chofer escrito en el vale'),
+  vale_placas: z.string().nullable().describe('Placas escritas en el vale'),
+  vale_serie: z.string().nullable().describe('"No. SERIE" escrito en el vale'),
   dudas: z.array(z.string())
-    .describe('Campos que se leyeron con duda (borrosos, cortados, tapados), con una frase corta cada uno'),
+    .describe('Datos que aparecen pero no se leen con certeza, con una frase corta cada uno'),
 })
 
-// Ajustadas con tickets reales de noviembre de 2026 (Vázquez, Servigaso,
+// Ajustadas con fotos reales de noviembre de 2026 (Vázquez, Servigaso,
 // Dakota). El despacho es el número que la factura trae en `NoIdentificacion`
 // después del permiso, comprobado contra los XML: en Vázquez es la
 // "Secuencia" y en Servigaso el "Ticket". En Dakota se toma el "No. TICKET" y
 // no el "FOLIO CARGA"; falta confirmarlo contra una factura suya.
-const INSTRUCCIONES = `Lees fotos de tickets de bombas de gasolineras mexicanas para capturar cargas de combustible de la flotilla de Transportes Kora Express. Las fotos llegan por WhatsApp: a veces chuecas, arrugadas o con el vale de la empresa y el tablero del vehículo en la misma toma.
+const INSTRUCCIONES = `Lees fotos que los choferes de Transportes Kora Express mandan por WhatsApp de sus cargas de combustible. Una foto puede traer el ticket de la bomba de la gasolinera, el vale de gasolina de la empresa (papel azul que dice "VALE DE GASOLINA"), o los dos. A veces vienen chuecas, arrugadas, con un dedo encima o con el tablero del vehículo atrás.
 
-Extrae solo lo que está impreso o escrito. Si un dato no aparece, está cortado o no se distingue con certeza, devuélvelo como null; no lo deduzcas ni lo calcules (si faltan los litros, no los saques de importe entre precio).
+Extrae solo lo que está impreso o escrito. Si un dato no aparece, está cortado o no se distingue con certeza, devuélvelo como null; no lo deduzcas ni lo calcules (si faltan los litros, no los saques de importe entre precio). Los campos del ticket se llenan solo con el ticket, y los vale_* solo con el vale: no copies uno en otro.
 
-"dudas" es solo para lo que SÍ aparece pero no se lee con certeza (borroso, cortado, tapado por un dedo), en una frase corta. No anotes lo que el ticket simplemente no trae (muchos no traen km, placas ni vale) ni expliques de dónde tomaste un dato que se leyó bien.
+"dudas" es solo para lo que SÍ aparece pero no se lee con certeza (borroso, cortado, tapado), en una frase corta. No anotes lo que la foto simplemente no trae ni expliques de dónde tomaste un dato que se leyó bien.
 
+Del ticket de la bomba:
 - despacho: el número de la venta. Se imprime como "Secuencia" (Gasolinera Vázquez) o como "Ticket" / "No. TICKET" (Servigaso, Dakota y otras). No uses "Folio carga", "Bomba", "Autorizado", "Auth", "Referencia", "Cuenta", "Estación", "Turno" ni "Atendido por".
-- litros: "Cantidad" o "Volumen", con sus tres decimales.
-- importe: el total cobrado ("Total" o "Importe"), con IVA.
-- fecha: devuélvela como YYYY-MM-DD; viene como 19/11/2026, 24-11-2026 o 27/nov./2026. hora: en 24 horas; "05:47:20 PM" es 17:47. Si no trae AM/PM ya está en 24 horas ("6:20:47" es 06:20, "16:20:08" es 16:20).
-- producto: "DIESEL 34006" o "Diesel 34006" es Diesel (34006 es la clave del producto, no un folio). PREMIUM es Premium; MAGNA o regular es Magna.
-- permiso_cre: aparece como "Permiso CRE: PL/11284/EXP/ES/2015" o solo "PL/4102/EXP/ES/2015". Algunas estaciones no lo imprimen: déjalo null.
+- litros: "Cantidad" o "Volumen", con sus tres decimales. importe: el total cobrado ("Total" o "Importe"), con IVA.
+- fecha: como YYYY-MM-DD; viene como 19/11/2026, 24-11-2026 o 27/nov./2026. hora: en 24 horas; "05:47:20 PM" es 17:47. Si no trae AM/PM ya está en 24 horas ("6:20:47" es 06:20).
+- producto: "DIESEL 34006" es Diesel (34006 es la clave del producto, no un folio). PREMIUM es Premium; MAGNA o regular es Magna. Si no hay ticket, toma la casilla marcada en el vale (DIESEL, MAGNA o PREMIUM).
+- permiso_cre: "Permiso CRE: PL/11284/EXP/ES/2015" o solo "PL/4102/EXP/ES/2015". Algunas estaciones no lo imprimen: null.
 - estacion: el nombre de la gasolinera, p. ej. "Gasolinera Vazquez", "Servigaso Flogas Las Juntas", "Gasolinera Dakota de Occidente".
-- kilometraje: el del ticket ("Kilometraje: 0000075295" es 75295; "Odometro 205803"). Ignora "Rendimiento" y "Rend". Si el ticket no lo trae pero el vale de la empresa tiene "KILOMETROS" escrito a mano, usa ese y anótalo en dudas. No lo leas del tablero del vehículo.
+- kilometraje: el del ticket ("Kilometraje: 0000075295" es 75295; "Odometro 205803"). Ignora "Rendimiento" y "Rend". Si el ticket no lo trae (o no hay ticket) y el vale tiene "KILOMETROS" escrito a mano, usa ese. No lo leas del tablero del vehículo.
 - placas: las impresas en el ticket junto a "Placas". Si lo impreso no parece una placa (solo dígitos, como "00016140"), null.
-- vale_folio: si aparece el vale de gasolina de Transportes Kora Express (papel azul con "VALE DE GASOLINA"), su folio impreso en rojo junto a "Nº": "SV Nº 0020" es "SV-0020". Si solo se ve el número (el vale está tapado), devuelve solo el número, p. ej. "0095".
 
-Si la imagen no es un ticket de combustible, marca es_ticket_combustible en false y deja todo lo demás en null.`
+Del vale (escrito a mano, salvo el folio y la sucursal):
+- vale_folio: el número impreso en rojo junto a "Nº": "SV Nº 0020" es "SV-0020". Si solo se ve el número, devuelve solo el número, p. ej. "0095".
+- vale_fecha: la de "FECHA", p. ej. "24/11/26" es 2026-11-24.
+- vale_sucursal: la impresa abajo de "VALE DE GASOLINA", p. ej. "SUCURSAL VALLARTA" es "Vallarta".
+- vale_chofer: el nombre en "CHOFER". vale_placas: "PLACAS". vale_serie: "No. SERIE".
 
+contenido: "otro" si la foto no trae ni ticket de combustible ni vale; entonces deja todo lo demás en null.`
+
+/** Lo leído, depurado y con lo que se encontró en el catálogo. */
 export interface LecturaTicket {
+  contenido:     'ticket' | 'vale' | 'ambos'
   fecha:         string | null
   hora:          string | null
   litros:        number | null
@@ -77,14 +97,40 @@ export interface LecturaTicket {
   despacho:      string | null
   kilometraje:   number | null
   placas:        string | null
-  /** Folio del vale si salió en la foto: "SV-0020", o solo "0095" si estaba tapado. */
-  vale_folio:    string | null
   estacion:      string | null
   permiso_cre:   string | null
-  /** La gasolinera del catálogo con ese permiso, si la hay. */
+  /** La gasolinera del catálogo con ese permiso (o, sin él, ese nombre), si es una. */
   gasolinera_id: number | null
+  /** Folio del vale si salió en la foto: "SV-0020", o solo "0095" si estaba tapado. */
+  vale_folio:    string | null
+  vale_fecha:    string | null
+  vale_chofer:   string | null
+  vale_sucursal: string | null
+  /** Lo del vale encontrado en el catálogo; null si no hubo uno solo. */
+  conductor_id:  number | null
+  vehiculo_id:   number | null
+  vehiculo_label: string | null
+  sucursal_id:   number | null
   /** Lo que conviene revisar contra el papel antes de guardar. */
   avisos:        string[]
+}
+
+/**
+ * Dónde se buscan gasolinera, chofer, unidad y sucursal. La API usa la base;
+ * el script de prueba (`scripts/probar-lectura-tickets.js`) corre sin ella.
+ */
+export interface Catalogo {
+  gasolinera(permiso: string | null, estacion: string | null): Promise<number | null>
+  conductor(nombre: string | null): Promise<number | null>
+  vehiculo(placas: string[], serie: string | null): Promise<{ id: number; label: string } | null>
+  sucursal(nombre: string | null): Promise<number | null>
+}
+
+export const SIN_CATALOGO: Catalogo = {
+  gasolinera: async () => null,
+  conductor:  async () => null,
+  vehiculo:   async () => null,
+  sucursal:   async () => null,
 }
 
 export const MEDIA_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'] as const
@@ -103,7 +149,7 @@ let cliente: Anthropic | null = null
 function anthropic(): Anthropic {
   if (!process.env.ANTHROPIC_API_KEY) {
     throw new AppError(
-      'La lectura de tickets no está configurada (falta ANTHROPIC_API_KEY). Captura el ticket a mano.',
+      'La lectura de fotos no está configurada (falta ANTHROPIC_API_KEY). Captúralo a mano.',
       503, 'LECTURA_NO_CONFIGURADA',
     )
   }
@@ -111,13 +157,8 @@ function anthropic(): Anthropic {
   return cliente
 }
 
-/**
- * `buscarGasolinera` es para el script de prueba (`scripts/probar-lectura-tickets.js`),
- * que corre sin base de datos; la API usa el catálogo.
- */
 export async function leerTicket(
-  imagenBase64: string, mediaType: MediaType,
-  buscarGasolinera: (permiso: string | null, estacion: string | null) => Promise<number | null> = gasolineraDe,
+  imagenBase64: string, mediaType: MediaType, catalogo: Catalogo = CATALOGO_DB,
 ): Promise<LecturaTicket> {
   let respuesta
   try {
@@ -132,7 +173,7 @@ export async function leerTicket(
         role: 'user',
         content: [
           { type: 'image', source: { type: 'base64', media_type: mediaType, data: imagenBase64 } },
-          { type: 'text', text: 'Extrae los datos de este ticket.' },
+          { type: 'text', text: 'Extrae los datos de esta foto.' },
         ],
       }],
     })
@@ -144,20 +185,35 @@ export async function leerTicket(
       throw new ValidationError('No se pudo procesar la imagen. Intenta con otra foto o captúralo a mano.')
     }
     if (err instanceof Anthropic.APIError) {
-      throw new AppError('El servicio de lectura no respondió. Captura el ticket a mano.', 502, 'LECTURA_FALLO')
+      throw new AppError('El servicio de lectura no respondió. Captúralo a mano.', 502, 'LECTURA_FALLO')
     }
     throw err
   }
 
   if (respuesta.stop_reason === 'refusal' || !respuesta.parsed_output) {
-    throw new ValidationError('No se pudo leer el ticket. Captúralo a mano.')
+    throw new ValidationError('No se pudo leer la foto. Captúralo a mano.')
   }
   const l = respuesta.parsed_output
-  if (!l.es_ticket_combustible) {
-    throw new ValidationError('La foto no parece un ticket de combustible.')
+  if (l.contenido === 'otro') {
+    throw new ValidationError('La foto no parece un ticket de combustible ni un vale de gasolina.')
   }
+  return depurar(l, catalogo)
+}
 
-  return depurar(l, await buscarGasolinera(l.permiso_cre, l.estacion))
+/** YYYY-MM-DD válida y no futura; si no, null con su aviso. */
+function fechaValida(f: string | null, que: string, avisos: string[]): string | null {
+  if (!f || !/^\d{4}-\d{2}-\d{2}$/.test(f)) return null
+  if (f > fechaMexico()) {
+    avisos.push(`La fecha ${que} (${f}) es futura; revísala.`)
+    return null
+  }
+  return f
+}
+
+/** Placas sin guiones ni espacios, en mayúsculas; null si no parece una placa. */
+function normalizarPlacas(p: string | null): string | null {
+  const s = p?.toUpperCase().replace(/[^A-Z0-9]/g, '') ?? ''
+  return s.length >= 5 && s.length <= 10 && /[A-Z]/.test(s) ? s : null
 }
 
 /**
@@ -165,14 +221,12 @@ export async function leerTicket(
  * rechazaría se deja vacío con su aviso, en vez de llenar un campo que luego
  * truena al guardar.
  */
-function depurar(l: z.infer<typeof LecturaModelo>, gasolineraId: number | null): LecturaTicket {
+async function depurar(l: z.infer<typeof LecturaModelo>, catalogo: Catalogo): Promise<LecturaTicket> {
   const avisos = [...l.dudas]
+  const contenido = l.contenido as LecturaTicket['contenido']
 
-  let fecha = l.fecha && /^\d{4}-\d{2}-\d{2}$/.test(l.fecha) ? l.fecha : null
-  if (fecha && fecha > fechaMexico()) {
-    avisos.push(`La fecha leída (${fecha}) es futura; revísala.`)
-    fecha = null
-  }
+  const fecha = fechaValida(l.fecha, 'del ticket', avisos)
+  const valeFecha = fechaValida(l.vale_fecha, 'del vale', avisos)
   const hora = l.hora && /^([01]\d|2[0-3]):[0-5]\d$/.test(l.hora) ? l.hora : null
 
   const litros = l.litros != null && l.litros > 0 && l.litros < 2000
@@ -191,18 +245,44 @@ function depurar(l: z.infer<typeof LecturaModelo>, gasolineraId: number | null):
   const km = l.kilometraje != null && l.kilometraje > 0 && l.kilometraje <= KM_MAX
     ? Math.round(l.kilometraje * 10) / 10 : null
 
+  const gasolineraId = contenido === 'vale' ? null : await catalogo.gasolinera(l.permiso_cre, l.estacion)
   if (l.permiso_cre && gasolineraId == null) {
     avisos.push(`Ninguna gasolinera del catálogo tiene el permiso ${l.permiso_cre}; elígela a mano.`)
   }
+
   // Solo letras, números y guion: lo demás ("Nº", espacios) es ruido de la foto.
   const valeFolio = l.vale_folio?.toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 30) || null
 
+  // La unidad, por las placas del vale o del ticket, o por la serie del vale.
+  // A veces no coinciden entre sí (el vale con las de otra unidad): entonces no
+  // se adivina y se avisa.
+  const placasVale = normalizarPlacas(l.vale_placas)
+  const placasTicket = normalizarPlacas(l.placas)
+  if (placasVale && placasTicket && placasVale !== placasTicket) {
+    avisos.push(`Las placas del vale (${l.vale_placas}) y las del ticket (${l.placas}) no coinciden.`)
+  }
+  const serie = l.vale_serie?.replace(/\D/g, '') ?? ''
+  const vehiculo = (placasVale || placasTicket || serie.length >= 3)
+    ? await catalogo.vehiculo(
+        [placasVale, placasTicket].filter((p): p is string => !!p),
+        serie.length >= 3 ? serie : null,
+      )
+    : null
+
   return {
-    fecha, hora, litros, importe, producto: l.producto, despacho,
-    kilometraje: km, placas: l.placas, vale_folio: valeFolio, estacion: l.estacion, permiso_cre: l.permiso_cre,
-    gasolinera_id: gasolineraId, avisos,
+    contenido, fecha, hora, litros, importe, producto: l.producto, despacho,
+    kilometraje: km, placas: l.placas, estacion: l.estacion, permiso_cre: l.permiso_cre,
+    gasolinera_id: gasolineraId,
+    vale_folio: valeFolio, vale_fecha: valeFecha, vale_chofer: l.vale_chofer, vale_sucursal: l.vale_sucursal,
+    conductor_id: await catalogo.conductor(l.vale_chofer),
+    vehiculo_id: vehiculo?.id ?? null,
+    vehiculo_label: vehiculo?.label ?? null,
+    sucursal_id: await catalogo.sucursal(l.vale_sucursal),
+    avisos,
   }
 }
+
+// ── Catálogo en la base ────────────────────────────────────────────────────
 
 /** Solo letras y números, en mayúsculas: el permiso se imprime con espacios o sin diagonales. */
 function normalizarPermiso(p: string): string {
@@ -211,32 +291,82 @@ function normalizarPermiso(p: string): string {
 
 /** Mayúsculas, sin acentos ni signos: "Gasolinera Vázquez" → "GASOLINERA VAZQUEZ". */
 function normalizarNombre(s: string): string {
-  return s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/[^A-Z0-9 ]/g, ' ')
+  return s.normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase().replace(/[^A-Z0-9 ]/g, ' ')
+}
+
+function palabras(s: string, quitar: Set<string> = new Set()): string[] {
+  return normalizarNombre(s).split(/\s+/).filter((w) => w.length > 2 && !quitar.has(w))
 }
 
 // Palabras que no distinguen a una gasolinera de otra.
-const GENERICAS = new Set(['GASOLINERA', 'GASOLINERAS', 'ESTACION', 'SERVICIO', 'SERVICIOS', 'GRUPO', 'DE', 'DEL', 'LA', 'LAS', 'LOS', 'EL', 'SA', 'CV'])
+const GENERICAS = new Set(['GASOLINERA', 'GASOLINERAS', 'ESTACION', 'SERVICIO', 'SERVICIOS', 'GRUPO', 'DEL', 'LAS', 'LOS'])
 
-/**
- * La gasolinera del catálogo. Primero por el permiso de la CRE, que es exacto.
- * Algunas estaciones no lo imprimen (Vázquez): entonces por nombre, solo si UNA
- * sola gasolinera del catálogo tiene todas sus palabras distintivas en el
- * nombre leído. Con dos candidatas (dos Servigaso) no se adivina.
- */
-async function gasolineraDe(permiso: string | null, estacion: string | null): Promise<number | null> {
-  const gasolineras = await gasolinerasRepo.findAll()
-  if (permiso) {
-    const buscado = normalizarPermiso(permiso)
-    const g = buscado.length >= 5
-      ? gasolineras.find((x) => x.permiso_cre && normalizarPermiso(x.permiso_cre) === buscado)
-      : undefined
-    if (g) return g.id
-  }
-  if (!estacion) return null
-  const leido = ` ${normalizarNombre(estacion)} `
-  const candidatas = gasolineras.filter((g) => {
-    const palabras = normalizarNombre(g.nombre).split(/\s+/).filter((w) => w.length > 2 && !GENERICAS.has(w))
-    return palabras.length > 0 && palabras.every((w) => leido.includes(` ${w} `))
-  })
-  return candidatas.length === 1 ? candidatas[0].id : null
+/** Solo si hay exactamente una; con dos candidatas no se adivina. */
+function unica<T>(xs: T[]): T | null {
+  return xs.length === 1 ? xs[0] : null
+}
+
+const CATALOGO_DB: Catalogo = {
+  /**
+   * Primero por el permiso de la CRE, que es exacto. Algunas estaciones no lo
+   * imprimen (Vázquez): entonces por nombre, si UNA sola gasolinera del
+   * catálogo tiene todas sus palabras distintivas en el nombre leído.
+   */
+  async gasolinera(permiso, estacion) {
+    const gasolineras = await gasolinerasRepo.findAll()
+    if (permiso) {
+      const buscado = normalizarPermiso(permiso)
+      const g = buscado.length >= 5
+        ? gasolineras.find((x) => x.permiso_cre && normalizarPermiso(x.permiso_cre) === buscado)
+        : undefined
+      if (g) return g.id
+    }
+    if (!estacion) return null
+    const leido = ` ${normalizarNombre(estacion)} `
+    return unica(gasolineras.filter((g) => {
+      const ps = palabras(g.nombre, GENERICAS)
+      return ps.length > 0 && ps.every((w) => leido.includes(` ${w} `))
+    }))?.id ?? null
+  },
+
+  /**
+   * El nombre del vale va escrito a mano y casi nunca igual que en el
+   * catálogo ("Victor Manuel Muñoz Mendez" contra "Víctor Muñoz"). Coincide si
+   * todas las palabras del más corto están en el más largo, con al menos dos.
+   */
+  async conductor(nombre) {
+    if (!nombre) return null
+    const leidas = palabras(nombre)
+    if (leidas.length < 2) return null
+    const conductores = await conductoresRepo.findAll()
+    return unica(conductores.filter((c) => {
+      const delCatalogo = palabras(c.nombre)
+      const [corto, largo] = delCatalogo.length <= leidas.length ? [delCatalogo, leidas] : [leidas, delCatalogo]
+      return corto.length >= 2 && corto.every((w) => largo.includes(w))
+    }))?.id ?? null
+  },
+
+  /** Por placas primero; si no hay una sola, por los últimos dígitos de la serie. */
+  async vehiculo(placas, serie) {
+    for (const p of placas) {
+      const { porPlacas } = await vehiculosRepo.buscarPorPlacasOSerie(p, null)
+      const v = unica(porPlacas)
+      if (v) return { id: v.id, label: `${v.marca} ${v.modelo} · ${v.placas || v.serie}` }
+    }
+    if (!serie) return null
+    const v = unica((await vehiculosRepo.buscarPorPlacasOSerie(null, serie)).porSerie)
+    return v ? { id: v.id, label: `${v.marca} ${v.modelo} · ${v.placas || v.serie}` } : null
+  },
+
+  /** "Vallarta" contra "Sucursal Vallarta" o "Puerto Vallarta". */
+  async sucursal(nombre) {
+    if (!nombre) return null
+    const leidas = palabras(nombre, new Set(['SUCURSAL']))
+    if (!leidas.length) return null
+    const sucursales = await sucursalesRepo.findAll()
+    return unica(sucursales.filter((s) => {
+      const ps = palabras(s.nombre, new Set(['SUCURSAL']))
+      return leidas.every((w) => ps.includes(w)) || (ps.length > 0 && ps.every((w) => leidas.includes(w)))
+    }))?.id ?? null
+  },
 }
