@@ -25,34 +25,37 @@ import { KM_MAX } from '../schemas/common'
  * unidad, sucursal y gasolinera solo se proponen si coincide UNO.
  */
 
-// Lo que se le pide al modelo. Todo nullable: es la forma de decir "no se ve".
+// Lo que se le pide al modelo. Los textos vienen como "" cuando no se ven, y
+// solo los números como null: las salidas estructuradas admiten a lo más 16
+// campos que acepten dos tipos ("string o null"), y con los del vale eran 17
+// —el API respondía 400 a cualquier foto—. `texto()` los vuelve null.
 const LecturaModelo = z.object({
   contenido: z.enum(['ticket', 'vale', 'ambos', 'otro'])
     .describe('ticket = solo el ticket de la bomba; vale = solo el vale de la empresa; ambos; otro = ninguno'),
   // ── Del ticket de la bomba ──
-  fecha: z.string().nullable().describe('Fecha de la carga según el ticket, YYYY-MM-DD'),
-  hora: z.string().nullable().describe('Hora de la carga, HH:MM en 24 horas'),
+  fecha: z.string().describe('Fecha de la carga según el ticket, YYYY-MM-DD'),
+  hora: z.string().describe('Hora de la carga, HH:MM en 24 horas'),
   litros: z.number().nullable().describe('Litros despachados según el ticket, con todos los decimales impresos'),
   importe: z.number().nullable().describe('Total pagado en pesos según el ticket, con IVA'),
   precio_litro: z.number().nullable().describe('Precio por litro impreso'),
-  producto: z.enum(['Diesel', 'Magna', 'Premium']).nullable()
+  producto: z.enum(['Diesel', 'Magna', 'Premium', ''])
     .describe('Del ticket; si no hay ticket, la casilla marcada en el vale'),
-  despacho: z.string().nullable()
+  despacho: z.string()
     .describe('Número de la venta: "Secuencia" o "Ticket"/"No. TICKET", tal como está impreso'),
-  permiso_cre: z.string().nullable()
+  permiso_cre: z.string()
     .describe('Permiso de la CRE de la estación, p. ej. PL/12345/EXP/ES/2016'),
-  estacion: z.string().nullable().describe('Nombre comercial o razón social de la estación'),
+  estacion: z.string().describe('Nombre comercial o razón social de la estación'),
   kilometraje: z.number().nullable()
     .describe('Kilometraje u odómetro del ticket, o el escrito a mano en el vale; null si no aparece'),
-  placas: z.string().nullable().describe('Placas impresas en el ticket'),
+  placas: z.string().describe('Placas impresas en el ticket'),
   // ── Del vale de gasolina de la empresa ──
-  vale_folio: z.string().nullable()
+  vale_folio: z.string()
     .describe('Folio impreso en rojo del vale, p. ej. "SV-0020"; solo el número si las letras están tapadas'),
-  vale_fecha: z.string().nullable().describe('Fecha escrita en el vale, YYYY-MM-DD'),
-  vale_sucursal: z.string().nullable().describe('Sucursal impresa en el vale, p. ej. "Vallarta"'),
-  vale_chofer: z.string().nullable().describe('Nombre del chofer escrito en el vale'),
-  vale_placas: z.string().nullable().describe('Placas escritas en el vale'),
-  vale_serie: z.string().nullable().describe('"No. SERIE" escrito en el vale'),
+  vale_fecha: z.string().describe('Fecha escrita en el vale, YYYY-MM-DD'),
+  vale_sucursal: z.string().describe('Sucursal impresa en el vale, p. ej. "Vallarta"'),
+  vale_chofer: z.string().describe('Nombre del chofer escrito en el vale'),
+  vale_placas: z.string().describe('Placas escritas en el vale'),
+  vale_serie: z.string().describe('"No. SERIE" escrito en el vale'),
   dudas: z.array(z.string())
     .describe('Datos que aparecen pero no se leen con certeza, con una frase corta cada uno'),
 })
@@ -64,7 +67,7 @@ const LecturaModelo = z.object({
 // no el "FOLIO CARGA"; falta confirmarlo contra una factura suya.
 const INSTRUCCIONES = `Lees fotos que los choferes de Transportes Kora Express mandan por WhatsApp de sus cargas de combustible. Una foto puede traer el ticket de la bomba de la gasolinera, el vale de gasolina de la empresa (papel azul que dice "VALE DE GASOLINA"), o los dos. A veces vienen chuecas, arrugadas, con un dedo encima o con el tablero del vehículo atrás.
 
-Extrae solo lo que está impreso o escrito. Si un dato no aparece, está cortado o no se distingue con certeza, devuélvelo como null; no lo deduzcas ni lo calcules (si faltan los litros, no los saques de importe entre precio). Los campos del ticket se llenan solo con el ticket, y los vale_* solo con el vale: no copies uno en otro.
+Extrae solo lo que está impreso o escrito. Si un dato no aparece, está cortado o no se distingue con certeza, devuélvelo vacío: "" si es texto, null si es número; no lo deduzcas ni lo calcules (si faltan los litros, no los saques de importe entre precio). Los campos del ticket se llenan solo con el ticket, y los vale_* solo con el vale: no copies uno en otro.
 
 "dudas" es solo para lo que SÍ aparece pero no se lee con certeza (borroso, cortado, tapado), en una frase corta. No anotes lo que la foto simplemente no trae ni expliques de dónde tomaste un dato que se leyó bien.
 
@@ -84,7 +87,7 @@ Del vale (escrito a mano, salvo el folio y la sucursal):
 - vale_sucursal: la impresa abajo de "VALE DE GASOLINA", p. ej. "SUCURSAL VALLARTA" es "Vallarta".
 - vale_chofer: el nombre en "CHOFER". vale_placas: "PLACAS". vale_serie: "No. SERIE".
 
-contenido: "otro" si la foto no trae ni ticket de combustible ni vale; entonces deja todo lo demás en null.`
+contenido: "otro" si la foto no trae ni ticket de combustible ni vale; entonces deja todo lo demás vacío.`
 
 /** Lo leído, depurado y con lo que se encontró en el catálogo. */
 export interface LecturaTicket {
@@ -182,6 +185,9 @@ export async function leerTicket(
       throw new AppError('El servicio de lectura está saturado. Intenta en un minuto o captúralo a mano.', 503, 'LECTURA_SATURADA')
     }
     if (err instanceof Anthropic.BadRequestError) {
+      // El detalle va al log de la función: al usuario no le dice nada útil,
+      // pero sin él un esquema o un parámetro rechazado parece "foto mala".
+      console.error('[leer-ticket] 400 de Anthropic:', err.message)
       throw new ValidationError('No se pudo procesar la imagen. Intenta con otra foto o captúralo a mano.')
     }
     if (err instanceof Anthropic.APIError) {
@@ -198,6 +204,12 @@ export async function leerTicket(
     throw new ValidationError('La foto no parece un ticket de combustible ni un vale de gasolina.')
   }
   return depurar(l, catalogo)
+}
+
+/** "" (no se vio) → null; lo demás, sin espacios al borde. */
+function texto(s: string | null | undefined): string | null {
+  const t = s?.trim()
+  return t ? t : null
 }
 
 /** YYYY-MM-DD válida y no futura; si no, null con su aviso. */
@@ -221,8 +233,19 @@ function normalizarPlacas(p: string | null): string | null {
  * rechazaría se deja vacío con su aviso, en vez de llenar un campo que luego
  * truena al guardar.
  */
-async function depurar(l: z.infer<typeof LecturaModelo>, catalogo: Catalogo): Promise<LecturaTicket> {
-  const avisos = [...l.dudas]
+async function depurar(crudo: z.infer<typeof LecturaModelo>, catalogo: Catalogo): Promise<LecturaTicket> {
+  // Los textos vacíos vuelven a ser null: de aquí en adelante, null es "no se vio".
+  const l = {
+    ...crudo,
+    fecha: texto(crudo.fecha), hora: texto(crudo.hora),
+    producto: (texto(crudo.producto) as LecturaTicket['producto']),
+    despacho: texto(crudo.despacho), permiso_cre: texto(crudo.permiso_cre),
+    estacion: texto(crudo.estacion), placas: texto(crudo.placas),
+    vale_folio: texto(crudo.vale_folio), vale_fecha: texto(crudo.vale_fecha),
+    vale_sucursal: texto(crudo.vale_sucursal), vale_chofer: texto(crudo.vale_chofer),
+    vale_placas: texto(crudo.vale_placas), vale_serie: texto(crudo.vale_serie),
+  }
+  const avisos = l.dudas.filter((d) => d.trim())
   const contenido = l.contenido as LecturaTicket['contenido']
 
   const fecha = fechaValida(l.fecha, 'del ticket', avisos)
@@ -241,7 +264,10 @@ async function depurar(l: z.infer<typeof LecturaModelo>, catalogo: Catalogo): Pr
     }
   }
 
-  const despacho = l.despacho?.replace(/[^A-Za-z0-9-]/g, '').slice(0, 30) || null
+  // A veces viene con su etiqueta pegada ("Ticket2051022", "Secuencia: 8469891"):
+  // se queda el número del final, con su sufijo de guion si lo trae.
+  const despachoLimpio = l.despacho?.replace(/[^A-Za-z0-9-]/g, '') ?? ''
+  const despacho = (despachoLimpio.match(/\d[\d-]*$/)?.[0] ?? despachoLimpio).slice(0, 30) || null
   const km = l.kilometraje != null && l.kilometraje > 0 && l.kilometraje <= KM_MAX
     ? Math.round(l.kilometraje * 10) / 10 : null
 
@@ -258,7 +284,9 @@ async function depurar(l: z.infer<typeof LecturaModelo>, catalogo: Catalogo): Pr
   // se adivina y se avisa.
   const placasVale = normalizarPlacas(l.vale_placas)
   const placasTicket = normalizarPlacas(l.placas)
-  if (placasVale && placasTicket && placasVale !== placasTicket) {
+  // Si el modelo ya lo anotó en sus dudas, no se repite.
+  if (placasVale && placasTicket && placasVale !== placasTicket
+      && !avisos.some((a) => /placa/i.test(a) && /coincid/i.test(a))) {
     avisos.push(`Las placas del vale (${l.vale_placas}) y las del ticket (${l.placas}) no coinciden.`)
   }
   const serie = l.vale_serie?.replace(/\D/g, '') ?? ''
