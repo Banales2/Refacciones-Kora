@@ -1,0 +1,64 @@
+# Bot de WhatsApp de choferes
+
+El chofer le manda al número del bot la foto del ticket y del vale. El bot la
+lee, la mete a la **bandeja de fotos pendientes** (la misma de la oficina, ver
+`bandeja-capturas.md`) a su nombre, y le contesta lo leído. Si un dato está mal,
+el chofer contesta con el correcto; corregir es opcional.
+
+```
+chofer ─► WhatsApp ─► Meta ─► POST /api/whatsapp/webhook
+                                  │ firma válida (WHATSAPP_APP_SECRET)
+                                  │ teléfono de un chofer dado de alta (085)
+                    foto ─────────┼──► baja de Meta ─► bandeja ─► "Recibido ✅ …"
+                    texto ────────┴──► corrección de su última foto ─► "Anotado ✏️ …"
+```
+
+## Conversación
+
+- **Foto** (como imagen, o como documento si es imagen): entra a la bandeja con
+  `origen = whatsapp`, el teléfono y el chofer. Contesta litros, importe,
+  despacho, fecha, km y vale leídos.
+  - La misma foto otra vez: "Esa foto ya la tenía".
+  - No es ticket ni vale: le pide mandarla otra vez, derecha y con luz.
+  - Vale no visible: le pide escribirlo ("vale 0020").
+- **Texto**: se interpreta con el mismo modelo (`TICKET_MODEL`) como corrección
+  de **su última foto pendiente de las últimas 48 h**. Se guarda en
+  `correccion`, aparte de lo leído; en la bandeja sale "Corregido por el chofer:
+  Km: 205803 → 205830". Escribir el vale lo liga.
+- **Saludo o pregunta**: contesta cómo usarlo.
+- **Teléfono desconocido**: contesta que pida en la oficina que lo den de alta.
+  No se guarda nada.
+
+Las capturas de WhatsApp no traen sucursal hasta ligarse a su vale: mientras
+esperan vale, solo las ven los roles sin sucursal (admin, editor).
+
+## Seguridad
+
+- `/api/whatsapp/webhook` es **la única ruta de la API sin sesión**
+  (`staticwebapp.config.json`). Exacta, sin comodín.
+- Cada aviso trae `X-Hub-Signature-256`: HMAC-SHA256 del cuerpo crudo con la
+  clave secreta de la app. Sin `WHATSAPP_APP_SECRET` configurado, se rechaza
+  todo.
+- Solo los choferes con teléfono en el catálogo (y no archivados) meten fotos.
+- Se contesta 200 aunque falle algo al atender: con error, Meta reintentaría el
+  mismo aviso. Los reintentos se ignoran por id de mensaje, y la foto repetida
+  la ataja su huella.
+
+## Configuración
+
+Variables de la Static Web App (además de `ANTHROPIC_API_KEY`):
+
+| Variable | De dónde |
+|---|---|
+| `WHATSAPP_TOKEN` | Token del usuario del sistema (permanente). Para probar, el temporal de "Configuración de la API" (dura ~24 h) |
+| `WHATSAPP_PHONE_NUMBER_ID` | "Configuración de la API" → Phone Number ID del número del bot |
+| `WHATSAPP_APP_SECRET` | Configuración de la app → Básica → Clave secreta |
+| `WHATSAPP_VERIFY_TOKEN` | Una palabra que inventas; la misma se escribe en Meta al dar de alta el webhook |
+| `WHATSAPP_GRAPH_VERSION` | Opcional (`v23.0` por omisión): la versión que muestra la app |
+
+Webhook en Meta: WhatsApp → Configuración → URL de devolución de llamada
+`https://<dominio>/api/whatsapp/webhook`, el mismo verify token, y suscribir el
+campo **messages**.
+
+México: WhatsApp entrega los números como `521…`; se les contesta a `52` + los
+10 dígitos (`enviarTexto`).

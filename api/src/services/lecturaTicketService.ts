@@ -150,12 +150,13 @@ export type MediaType = typeof MEDIA_TYPES[number]
  * algún formato no alcanza, se cambia en la variable de la Static Web App
  * (p. ej. `claude-sonnet-5-5` u `claude-opus-5-5`) sin tocar código.
  */
-function modelo(): string {
+export function modelo(): string {
   return process.env.TICKET_MODEL?.trim() || 'claude-haiku-5-5'
 }
 
 let cliente: Anthropic | null = null
-function anthropic(): Anthropic {
+/** El cliente de Anthropic. Lanza 503 si falta la clave. Lo comparte el bot de WhatsApp. */
+export function anthropic(): Anthropic {
   if (!process.env.ANTHROPIC_API_KEY) {
     throw new AppError(
       'La lectura de fotos no está configurada (falta ANTHROPIC_API_KEY). Captúralo a mano.',

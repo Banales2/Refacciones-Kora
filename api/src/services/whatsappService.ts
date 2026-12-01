@@ -1,0 +1,266 @@
+import { createHmac, timingSafeEqual } from 'crypto'
+import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod'
+import { z } from 'zod'
+import * as capturasService from './capturasService'
+import * as capturasRepo from '../repositories/capturasRepo'
+import type { Captura, CorreccionCaptura } from '../repositories/capturasRepo'
+import * as conductoresService from './conductoresService'
+import { anthropic, modelo, MEDIA_TYPES, type MediaType } from './lecturaTicketService'
+import { lecturaEfectiva } from './capturasAlertas'
+import { telefonoMx } from '../shared/telefono'
+import { ConflictError, ValidationError, AppError } from '../shared/errors'
+import { fechaMexico } from '../shared/fechaMexico'
+
+/**
+ * Bot de WhatsApp de choferes (WhatsApp Business Platform de Meta).
+ *
+ * Meta manda cada mensaje al webhook (`functions/whatsapp-webhook.ts`). Aquí:
+ *
+ * - FOTO: se baja de Meta, se lee y entra a la bandeja de capturas a nombre del
+ *   chofer del teléfono —la misma bandeja de la oficina, con la misma revisión—.
+ *   Se le contesta lo leído para que lo confirme de un vistazo.
+ * - TEXTO: es una corrección de la última foto ("el km es 205830"), que se
+ *   guarda aparte de lo leído (`capturasService.corregir`). Corregir es
+ *   opcional: si no escribe nada, se aprueba lo leído.
+ *
+ * Solo atiende teléfonos de choferes dados de alta (migración 085): un
+ * desconocido no puede meter fotos a la bandeja.
+ *
+ * Variables de la Static Web App:
+ *   WHATSAPP_TOKEN            token del usuario del sistema (o el temporal, para probar)
+ *   WHATSAPP_PHONE_NUMBER_ID  el "Phone Number ID" del número del bot
+ *   WHATSAPP_APP_SECRET       la clave secreta de la app: valida que el mensaje venga de Meta
+ *   WHATSAPP_VERIFY_TOKEN     palabra que tú inventas; Meta la repite al dar de alta el webhook
+ *   WHATSAPP_GRAPH_VERSION    opcional; la versión de la Graph API que muestra la app (ej. v23.0)
+ */
+
+const env = (k: string) => process.env[k]?.trim() || ''
+const graph = () => `https://graph.facebook.com/${env('WHATSAPP_GRAPH_VERSION') || 'v23.0'}`
+
+// ── Webhook: verificación y firma ───────────────────────────────────────────
+
+/** El alta del webhook en Meta: contesta el reto si la palabra coincide. */
+export function verificarSuscripcion(modo: string | null, token: string | null, reto: string | null): string | null {
+  const esperado = env('WHATSAPP_VERIFY_TOKEN')
+  if (!esperado || modo !== 'subscribe' || token !== esperado || !reto) return null
+  return reto
+}
+
+/**
+ * ¿El cuerpo lo firmó Meta? `X-Hub-Signature-256: sha256=<HMAC del cuerpo
+ * crudo con la clave secreta de la app>`. Sin clave configurada no se acepta
+ * nada: el webhook no pide sesión y esta firma es lo único que lo protege.
+ */
+export function firmaValida(cuerpo: string, firma: string | null): boolean {
+  const secreto = env('WHATSAPP_APP_SECRET')
+  if (!secreto || !firma?.startsWith('sha256=')) return false
+  const esperada = createHmac('sha256', secreto).update(cuerpo, 'utf8').digest('hex')
+  const a = Buffer.from(firma.slice(7), 'hex')
+  const b = Buffer.from(esperada, 'hex')
+  return a.length === b.length && timingSafeEqual(a, b)
+}
+
+// ── Hablar con Meta ─────────────────────────────────────────────────────────
+
+async function graphFetch(url: string, init: RequestInit = {}): Promise<Response> {
+  const token = env('WHATSAPP_TOKEN')
+  if (!token) throw new AppError('Falta WHATSAPP_TOKEN', 503, 'WHATSAPP_NO_CONFIGURADO')
+  return fetch(url, { ...init, headers: { Authorization: `Bearer ${token}`, ...(init.headers ?? {}) } })
+}
+
+/**
+ * Manda un texto. En México, WhatsApp entrega el número como "521…" pero
+ * contestarle a ese falla: se le contesta a "52" + los 10 dígitos.
+ */
+export async function enviarTexto(telefono10: string, texto: string): Promise<void> {
+  const r = await graphFetch(`${graph()}/${env('WHATSAPP_PHONE_NUMBER_ID')}/messages`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      messaging_product: 'whatsapp', to: `52${telefono10}`,
+      type: 'text', text: { body: texto.slice(0, 4000) },
+    }),
+  })
+  if (!r.ok) console.error('[whatsapp] no se pudo enviar', r.status, await r.text().catch(() => ''))
+}
+
+/** Baja una foto de Meta: primero su URL (vive unos minutos), luego los bytes. */
+async function bajarMedio(mediaId: string): Promise<{ base64: string; tipo: string }> {
+  const info = await graphFetch(`${graph()}/${mediaId}`)
+  if (!info.ok) throw new Error(`media ${mediaId}: ${info.status}`)
+  const { url, mime_type } = await info.json() as { url: string; mime_type: string }
+  const archivo = await graphFetch(url)
+  if (!archivo.ok) throw new Error(`descarga ${mediaId}: ${archivo.status}`)
+  return { base64: Buffer.from(await archivo.arrayBuffer()).toString('base64'), tipo: mime_type.split(';')[0] }
+}
+
+// ── Mensajes ────────────────────────────────────────────────────────────────
+
+interface MensajeWa {
+  id: string
+  from: string
+  type: string
+  text?: { body: string }
+  image?: { id: string; mime_type?: string }
+  document?: { id: string; mime_type?: string }
+}
+
+// Meta reintenta si no le contestamos a tiempo; el mismo mensaje no se
+// atiende dos veces. En memoria basta: la foto repetida también la ataja su
+// huella en la bandeja.
+const atendidos = new Set<string>()
+function yaAtendido(id: string): boolean {
+  if (atendidos.has(id)) return true
+  atendidos.add(id)
+  if (atendidos.size > 2000) atendidos.delete(atendidos.values().next().value as string)
+  return false
+}
+
+/** Todo lo que trae un aviso del webhook. Nunca lanza: Meta solo necesita su 200. */
+export async function procesarAviso(cuerpo: unknown): Promise<void> {
+  const entradas = (cuerpo as { entry?: { changes?: { value?: { messages?: MensajeWa[] } }[] }[] })?.entry ?? []
+  for (const e of entradas) {
+    for (const c of e.changes ?? []) {
+      // Los avisos de "entregado" o "leído" no traen `messages`: se ignoran.
+      for (const m of c.value?.messages ?? []) {
+        if (yaAtendido(m.id)) continue
+        try {
+          await atenderMensaje(m)
+        } catch (err) {
+          console.error('[whatsapp] error al atender', m.id, err)
+        }
+      }
+    }
+  }
+}
+
+const AYUDA =
+  'Mándame la foto del ticket de la bomba y la del vale (pueden ir juntas en una foto). '
+  + 'Si un dato que te leí está mal, contéstame con el correcto, por ejemplo: "km 205830".'
+
+async function atenderMensaje(m: MensajeWa): Promise<void> {
+  const tel = telefonoMx(m.from)
+  if (!tel) return
+  const chofer = await conductoresService.porTelefono(tel)
+  if (!chofer) {
+    await enviarTexto(tel, 'Este número no está registrado como chofer de Transportes Kora. '
+      + 'Pide en la oficina que lo den de alta en el catálogo de choferes.')
+    return
+  }
+
+  const medio = m.image ?? (m.document?.mime_type?.startsWith('image/') ? m.document : undefined)
+  if (medio) return atenderFoto(tel, chofer.id, medio.id)
+  if (m.type === 'text' && m.text?.body) return atenderTexto(tel, m.text.body)
+  await enviarTexto(tel, `Solo puedo recibir fotos y texto. ${AYUDA}`)
+}
+
+async function atenderFoto(tel: string, conductorId: number, mediaId: string): Promise<void> {
+  try {
+    const { base64, tipo } = await bajarMedio(mediaId)
+    if (!(MEDIA_TYPES as readonly string[]).includes(tipo)) {
+      await enviarTexto(tel, 'Ese archivo no es una foto que pueda leer. Mándala como imagen.')
+      return
+    }
+    const captura = await capturasService.crearDesdeFoto(base64, tipo as MediaType, {
+      creadoPor: `whatsapp:${tel}`, sucursalId: null, origen: 'whatsapp', telefono: tel, conductorId,
+    })
+    await enviarTexto(tel, resumenParaChofer(captura))
+  } catch (err) {
+    if (err instanceof ConflictError) {
+      await enviarTexto(tel, `Esa foto ya la tenía. ${err.message}`)
+    } else if (err instanceof ValidationError) {
+      await enviarTexto(tel, `${err.message} Mándala otra vez, derecha y con buena luz.`)
+    } else {
+      console.error('[whatsapp] foto', err)
+      await enviarTexto(tel, 'No pude procesar la foto. Inténtalo en unos minutos; si sigue fallando, entrégala en la oficina.')
+    }
+  }
+}
+
+const n = (x: number, dec = 0) => x.toLocaleString('es-MX', { minimumFractionDigits: dec, maximumFractionDigits: dec })
+
+/** Lo leído, corto, para que el chofer lo confirme de un vistazo. */
+function resumenParaChofer(c: Captura): string {
+  const l = lecturaEfectiva(c)
+  const lineas = ['Recibido ✅']
+  if (l.litros != null || l.importe != null) {
+    lineas.push(`Ticket: ${l.litros != null ? `${n(l.litros, 3)} L` : '¿litros?'} · `
+      + `${l.importe != null ? `$${n(l.importe, 2)}` : '¿importe?'}`
+      + (l.despacho ? ` · despacho ${l.despacho}` : ''))
+  } else if (l.contenido === 'vale') {
+    lineas.push('Era la foto del vale. Falta la del ticket de la bomba.')
+  }
+  if (l.fecha) lineas.push(`Fecha: ${l.fecha}${l.hora ? ` ${l.hora}` : ''}`)
+  if (l.kilometraje != null) lineas.push(`Km: ${n(l.kilometraje)}`)
+  if (c.vale_folio) lineas.push(`Vale: ${c.vale_folio}`)
+  else if (c.vale_numero) lineas.push(`Vale: ${c.vale_numero} (todavía no está registrado; se liga en cuanto lo den de alta)`)
+  else if (l.contenido !== 'vale') lineas.push('No vi el número del vale. Si no lo mandaste, escríbelo: "vale 0020".')
+  if (l.tickets_en_foto > 1) lineas.push('⚠️ La foto trae varios tickets y solo leí uno: manda una foto de cada uno.')
+  lineas.push('', 'Si algo está mal, contéstame con el dato correcto (ej. "km 205830").')
+  return lineas.join('\n')
+}
+
+// ── Correcciones por texto ──────────────────────────────────────────────────
+
+// Textos como "" y números como null cuando no se mencionan: así el esquema
+// queda bajo el límite de campos con dos tipos de las salidas estructuradas.
+const CorreccionModelo = z.object({
+  es_correccion: z.boolean().describe('true si el mensaje corrige o agrega algún dato de la carga'),
+  litros: z.number().nullable(),
+  importe: z.number().nullable().describe('Total en pesos'),
+  kilometraje: z.number().nullable(),
+  despacho: z.string().describe('Número de despacho o ticket; "" si no lo menciona'),
+  fecha: z.string().describe('YYYY-MM-DD; "" si no la menciona'),
+  hora: z.string().describe('HH:MM 24 h; "" si no la menciona'),
+  producto: z.enum(['Diesel', 'Magna', 'Premium', '']),
+  vale_folio: z.string().describe('Número de vale, ej. "SV-0020" o "0020"; "" si no lo menciona'),
+  nota: z.string().describe('Si explica algo que no cabe en los campos, en una frase; "" si no'),
+})
+
+async function atenderTexto(tel: string, texto: string): Promise<void> {
+  const captura = await capturasRepo.findUltimaDeTelefono(tel)
+  if (!captura) {
+    await enviarTexto(tel, `No tengo fotos tuyas pendientes de revisar. ${AYUDA}`)
+    return
+  }
+  const r = await anthropic().messages.parse({
+    model: modelo(),
+    max_tokens: 4000,
+    output_config: { effort: 'low', format: zodOutputFormat(CorreccionModelo) },
+    system: `Un chofer de Transportes Kora mandó la foto de un ticket de combustible y ahora escribe por WhatsApp. `
+      + `Si corrige o agrega datos de esa carga, extráelos; deja vacío (o null) lo que no mencione. `
+      + `"km", "kilometraje" u "odómetro" es el kilometraje. Hoy es ${fechaMexico()}. `
+      + `Si solo saluda, agradece o pregunta algo, es_correccion es false.`,
+    messages: [{ role: 'user', content: texto.slice(0, 1000) }],
+  })
+  const k = r.parsed_output
+  if (r.stop_reason === 'refusal' || !k || !k.es_correccion) {
+    await enviarTexto(tel, AYUDA)
+    return
+  }
+
+  const cambios: CorreccionCaptura = {}
+  if (k.litros != null && k.litros > 0) cambios.litros = Math.round(k.litros * 1000) / 1000
+  if (k.importe != null && k.importe > 0) cambios.importe = Math.round(k.importe * 100) / 100
+  if (k.kilometraje != null && k.kilometraje > 0) cambios.kilometraje = Math.round(k.kilometraje * 10) / 10
+  const desp = k.despacho.replace(/[^A-Za-z0-9-]/g, '')
+  if (desp) cambios.despacho = desp.slice(0, 30)
+  if (/^\d{4}-\d{2}-\d{2}$/.test(k.fecha) && k.fecha <= fechaMexico()) cambios.fecha = k.fecha
+  if (/^([01]\d|2[0-3]):[0-5]\d$/.test(k.hora)) cambios.hora = k.hora
+  if (k.producto) cambios.producto = k.producto
+  const vale = k.vale_folio.toUpperCase().replace(/[^A-Z0-9-]/g, '')
+  if (vale) cambios.vale_folio = vale.slice(0, 30)
+  if (k.nota.trim()) cambios.nota = k.nota.trim().slice(0, 300)
+
+  if (!Object.keys(cambios).length) {
+    await enviarTexto(tel, 'No entendí qué dato corregir. Escríbelo así: "km 205830" o "litros 116.3".')
+    return
+  }
+  // La corrección del chofer se guarda tal cual; quien aprueba ve qué cambió.
+  const corregida = await capturasService.corregir(captura.id, cambios, { sucursalId: null })
+  const dichos = Object.entries(cambios)
+    .filter(([campo]) => campo !== 'nota')
+    .map(([campo, v]) => `${campo === 'vale_folio' ? 'vale' : campo}: ${v}`)
+  await enviarTexto(tel, `Anotado ✏️ ${dichos.join(', ') || 'tu nota'}. La oficina lo verá al revisar.`
+    + (cambios.vale_folio && corregida.vale_folio ? `\nVale ${corregida.vale_folio} ligado.` : ''))
+}

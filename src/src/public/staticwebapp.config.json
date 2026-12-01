@@ -33,6 +33,11 @@
       "allowedRoles": ["anonymous", "authenticated"]
     },
     {
+      "_comment": "Webhook del bot de WhatsApp de choferes. Lo llama Meta, que no tiene sesion: es la UNICA ruta de la API abierta. La protege la firma X-Hub-Signature-256 de cada aviso (whatsappService.firmaValida, con WHATSAPP_APP_SECRET); sin la clave configurada no acepta nada. Exacta, sin comodin: no abre nada mas bajo /api/whatsapp.",
+      "route": "/api/whatsapp/webhook",
+      "allowedRoles": ["anonymous"]
+    },
+    {
       "route": "/api/admin/*",
       "allowedRoles": ["admin"]
     },

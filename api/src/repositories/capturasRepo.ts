@@ -337,3 +337,20 @@ export async function heredarVale(
       WHERE id = @id AND estado = 'pendiente' AND vale_numero IS NULL AND vale_id IS NULL`)
   return (r.rowsAffected[0] ?? 0) > 0
 }
+
+/**
+ * La captura pendiente más reciente que mandó este teléfono por WhatsApp, de
+ * las últimas `horas`. Es a la que se refiere el chofer cuando escribe "el km
+ * era 205830" después de mandar la foto.
+ */
+export async function findUltimaDeTelefono(telefono: string, horas = 48): Promise<Captura | null> {
+  const pool = await getPool()
+  const r = await pool.request()
+    .input('tel',   sql.NVarChar(20), telefono)
+    .input('horas', sql.Int, horas)
+    .query(`${SELECT_CAPTURA}
+            WHERE cr.estado = 'pendiente' AND cr.origen = 'whatsapp' AND cr.telefono = @tel
+              AND cr.creado_en >= DATEADD(hour, -@horas, SYSUTCDATETIME())
+            ORDER BY cr.creado_en DESC, cr.id DESC`)
+  return r.recordset[0] ? aCaptura(r.recordset[0]) : null
+}
