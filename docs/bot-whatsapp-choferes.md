@@ -13,6 +13,24 @@ chofer ─► WhatsApp ─► Meta ─► POST /api/whatsapp/webhook
                     texto ────────┴──► corrección de su última foto ─► "Anotado ✏️ …"
 ```
 
+## Una respuesta por tanda
+
+El chofer manda ticket, vale y tablero juntos (un álbum) o seguidos. Las fotos
+de un chofer se juntan en una **tanda**: cada una se procesa en cuanto llega,
+pero la respuesta espera a que pasen 6 segundos sin fotos nuevas ni en proceso,
+y sale **un solo mensaje** con todo: un renglón por ticket, el km, el vale y, en
+un renglón, lo que falta.
+
+- El km de una foto del tablero se aplica **al cerrar la tanda**, a los tickets
+  de esa misma tanda: en un álbum el tablero puede leerse antes que el ticket, y
+  "el ticket más reciente" sería el de una carga anterior.
+- El aviso "no soportado" que Meta manda junto con un álbum no contesta nada.
+- La tanda vive en memoria de la instancia: si dos fotos caen en instancias
+  distintas, cada una contesta la suya (más mensajes, nada perdido).
+- Costo: contestarle a quien escribió primero, dentro de 24 h, no se cobra como
+  plantilla (confirmar en los precios vigentes de Meta). Juntar respuestas es
+  sobre todo para no llenarle el chat al chofer.
+
 ## Conversación
 
 - **Foto** (como imagen, o como documento si es imagen): entra a la bandeja con

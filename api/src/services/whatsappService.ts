@@ -154,8 +154,9 @@ export async function procesarAviso(cuerpo: unknown): Promise<void> {
       // álbum, las fotos ya quedaron anotadas cuando se revisa el aviso.
       const mensajes = [...(c.value?.messages ?? [])]
         .sort((a, b) => Number(a.type === 'unsupported') - Number(b.type === 'unsupported'))
-      for (const m of mensajes) {
-        if (yaAtendido(m.id)) continue
+      // A la vez y no una tras otra: cada foto espera su tanda (unos segundos)
+      // antes de contestar, y en fila se sumarían las esperas.
+      await Promise.all(mensajes.filter((m) => !yaAtendido(m.id)).map(async (m) => {
         anotar('mensaje', `De ${finDe(m.from)}: ${m.type}`)
         try {
           await atenderMensaje(m)
@@ -163,7 +164,7 @@ export async function procesarAviso(cuerpo: unknown): Promise<void> {
           console.error('[whatsapp] error al atender', m.id, err)
           anotar('error', `Al atender ${m.type} de ${finDe(m.from)}: ${(err as Error)?.message ?? err}`)
         }
-      }
+      }))
     }
   }
 }
@@ -331,15 +332,92 @@ async function atenderMensaje(m: MensajeWa): Promise<void> {
 const ultimaFoto = new Map<string, number>()
 const SEGUNDOS_ALBUM = 8
 
+// ── Una sola respuesta por tanda de fotos ───────────────────────────────────
+//
+// El chofer manda el ticket, el vale y el tablero juntos (un álbum) o seguidos.
+// Contestar una por una eran tres o cuatro mensajes para una sola carga. Ahora
+// las fotos de un chofer se juntan en una TANDA: cada una se procesa en cuanto
+// llega, pero la respuesta espera a que pasen SEGUNDOS_TANDA sin fotos nuevas
+// ni en proceso, y sale un solo mensaje con todo.
+//
+// Cada foto llega en su propia llamada al webhook y se procesan a la vez; la
+// tanda vive en memoria de la instancia. Si dos fotos caen en instancias
+// distintas, cada una contesta la suya: más mensajes, nada perdido.
+const SEGUNDOS_TANDA = 6
+
+interface Tanda {
+  capturas: number[]
+  notas:    string[]
+  /** El km de una foto del tablero de esta tanda: se aplica al cerrarla. */
+  km:       number | null
+  enCurso:  number
+  ultima:   number
+}
+const tandas = new Map<string, Tanda>()
+
+function tandaDe(tel: string): Tanda {
+  let t = tandas.get(tel)
+  if (!t) { t = { capturas: [], notas: [], km: null, enCurso: 0, ultima: 0 }; tandas.set(tel, t) }
+  return t
+}
+
+/** Lo que dejó una foto: su captura, o una nota para la respuesta. */
+type ResultadoFoto = { captura?: number; nota?: string; km?: number }
+
 async function atenderFoto(tel: string, conductorId: number, mediaId: string): Promise<void> {
   ultimaFoto.set(tel, Date.now())
+  const tanda = tandaDe(tel)
+  tanda.enCurso++
+  tanda.ultima = Date.now()
+  try {
+    const r = await procesarFoto(tel, conductorId, mediaId)
+    if (r.captura != null) tanda.capturas.push(r.captura)
+    if (r.nota) tanda.notas.push(r.nota)
+    if (r.km != null) tanda.km = r.km
+  } finally {
+    tanda.enCurso--
+    tanda.ultima = Date.now()
+  }
+  // Espera a que deje de llegar: contesta la última foto de la tanda.
+  const mia = tanda.ultima
+  await new Promise((r) => setTimeout(r, SEGUNDOS_TANDA * 1000))
+  if (tanda.enCurso > 0 || tanda.ultima !== mia || tandas.get(tel) !== tanda) return
+  tandas.delete(tel)
+  await aplicarKmDeTanda(tel, tanda)
+  await enviarTexto(tel, await resumenDeTanda(tanda))
+}
+
+/**
+ * El km del tablero va a los tickets de SU tanda que no lo traen. Se aplica
+ * al cerrarla y no al leer el tablero: en un álbum el tablero puede leerse
+ * antes que el ticket, y entonces "el ticket más reciente" sería el de una
+ * carga anterior. Sin ticket en la tanda, va al reciente o al siguiente.
+ */
+async function aplicarKmDeTanda(tel: string, tanda: Tanda): Promise<void> {
+  if (tanda.km == null) return
+  const capturas = await capturasRepo.findByIds(tanda.capturas)
+  const tickets = capturas.filter((c) => {
+    const l = lecturaEfectiva(c)
+    return l.litros != null || l.importe != null
+  })
+  if (tickets.length) {
+    for (const c of tickets) {
+      if (lecturaEfectiva(c).kilometraje == null) {
+        await capturasService.corregir(c.id, { kilometraje: tanda.km }, { sucursalId: null })
+      }
+    }
+    return
+  }
+  tanda.notas.push(await aplicarKmSuelto(tel, tanda.km))
+}
+
+async function procesarFoto(tel: string, conductorId: number, mediaId: string): Promise<ResultadoFoto> {
   try {
     const { base64, tipo } = await bajarMedio(mediaId)
     if (!(MEDIA_TYPES as readonly string[]).includes(tipo)) {
-      await enviarTexto(tel, 'Ese archivo no es una foto que pueda leer. Mándala como imagen.')
-      return
+      return { nota: 'Un archivo no era una foto que pueda leer: mándalo como imagen.' }
     }
-    let captura = await capturasService.crearDesdeFoto(base64, tipo as MediaType, {
+    const captura = await capturasService.crearDesdeFoto(base64, tipo as MediaType, {
       creadoPor: `whatsapp:${tel}`, sucursalId: null, origen: 'whatsapp', telefono: tel, conductorId,
     })
     // El km que mandó antes que el ticket, si el ticket no lo trae.
@@ -347,52 +425,67 @@ async function atenderFoto(tel: string, conductorId: number, mediaId: string): P
     const traeTicket = l.litros != null || l.importe != null
     const enEspera = traeTicket ? tomarKmEnEspera(tel) : null
     if (enEspera != null && l.kilometraje == null) {
-      captura = await capturasService.corregir(captura.id, { kilometraje: enEspera }, { sucursalId: null })
+      await capturasService.corregir(captura.id, { kilometraje: enEspera }, { sucursalId: null })
     }
-    await enviarTexto(tel, resumenParaChofer(captura))
+    return { captura: captura.id }
   } catch (err) {
     if (err instanceof FotoDeTablero) {
-      if (err.km == null) preguntoKm.set(tel, Date.now() + MINUTOS_PREGUNTA * 60_000)
-      await enviarTexto(tel, err.km != null
-        ? await aplicarKmSuelto(tel, err.km)
-        : 'Vi el tablero pero no alcancé a leer el kilometraje (la foto salió movida o con reflejo). '
-          + 'Escríbelo, por ejemplo "km 205830", o tómala otra vez con el celular quieto.')
-    } else if (err instanceof ConflictError) {
-      await enviarTexto(tel, `Esa foto ya la tenía. ${err.message}`)
-    } else if (err instanceof ValidationError) {
-      await enviarTexto(tel, `${err.message} Mándala otra vez, derecha y con buena luz.`)
-    } else {
-      console.error('[whatsapp] foto', err)
-      anotar('error', `Foto de ${finDe(tel)}: ${(err as Error)?.message ?? err}`)
-      await enviarTexto(tel, 'No pude procesar la foto. Inténtalo en unos minutos; si sigue fallando, entrégala en la oficina.')
+      if (err.km == null) {
+        preguntoKm.set(tel, Date.now() + MINUTOS_PREGUNTA * 60_000)
+        return { nota: 'El tablero salió movido o con reflejo y no leí el km.' }
+      }
+      // Se aplica al cerrar la tanda (`aplicarKmDeTanda`).
+      return { km: err.km }
     }
+    if (err instanceof ConflictError) return { nota: `Una foto ya la tenía: ${err.message}` }
+    if (err instanceof ValidationError) return { nota: `${err.message} Mándala otra vez, derecha y con buena luz.` }
+    console.error('[whatsapp] foto', err)
+    anotar('error', `Foto de ${finDe(tel)}: ${(err as Error)?.message ?? err}`)
+    return { nota: 'No pude procesar una foto. Inténtalo en unos minutos; si sigue fallando, entrégala en la oficina.' }
   }
 }
 
 const n = (x: number, dec = 0) => x.toLocaleString('es-MX', { minimumFractionDigits: dec, maximumFractionDigits: dec })
 
-/** Lo leído, corto, para que el chofer lo confirme de un vistazo. */
-function resumenParaChofer(c: Captura): string {
-  const l = lecturaEfectiva(c)
-  const lineas = ['Recibido ✅']
-  if (l.litros != null || l.importe != null) {
-    lineas.push(`Ticket: ${l.litros != null ? `${n(l.litros, 3)} L` : '¿litros?'} · `
-      + `${l.importe != null ? `$${n(l.importe, 2)}` : '¿importe?'}`
-      + (l.despacho ? ` · despacho ${l.despacho}` : ''))
-  } else if (l.contenido === 'vale') {
-    lineas.push('Era la foto del vale. Falta la del ticket de la bomba.')
+/**
+ * Un solo mensaje para toda la tanda: un renglón por ticket, el vale, el km y,
+ * al final, en UN renglón, lo que falta y cómo mandarlo. Se lee de la base al
+ * contestar: el km del tablero pudo llegarle a un ticket después de leerlo.
+ */
+async function resumenDeTanda(t: Tanda): Promise<string> {
+  const capturas = await capturasRepo.findByIds(t.capturas)
+  const lineas: string[] = []
+
+  if (capturas.length) {
+    lineas.push(`Recibido ✅${capturas.length > 1 ? ` (${capturas.length} fotos)` : ''}`)
+    const lecturas = capturas.map((c) => ({ c, l: lecturaEfectiva(c) }))
+    const tickets = lecturas.filter(({ l }) => l.litros != null || l.importe != null)
+    for (const { l } of tickets) {
+      lineas.push(`Ticket: ${l.litros != null ? `${n(l.litros, 3)} L` : '¿litros?'} · `
+        + `${l.importe != null ? `$${n(l.importe, 2)}` : '¿importe?'}`
+        + (l.despacho ? ` · desp. ${l.despacho}` : '')
+        + (l.fecha ? ` · ${l.fecha}${l.hora ? ` ${l.hora}` : ''}` : ''))
+    }
+    const km = lecturas.map(({ l }) => l.kilometraje).find((k) => k != null)
+    if (km != null) lineas.push(`Km: ${n(km)}`)
+    const conVale = capturas.find((c) => c.vale_folio) ?? capturas.find((c) => c.vale_numero)
+    if (conVale?.vale_folio) lineas.push(`Vale: ${conVale.vale_folio}`)
+    else if (conVale?.vale_numero) lineas.push(`Vale: ${conVale.vale_numero} (aún no registrado; se liga cuando lo den de alta)`)
+    if (lecturas.some(({ l }) => l.tickets_en_foto > 1)) {
+      lineas.push('⚠️ Una foto trae varios tickets y solo leí uno: manda una foto de cada uno.')
+    }
+
+    // Lo que falta, en un solo renglón.
+    const falta: string[] = []
+    if (!tickets.length) falta.push('la foto del ticket de la bomba')
+    else if (km == null) falta.push('el km ("km 205830" o foto del tablero)')
+    if (!conVale) falta.push('el vale ("vale 0020")')
+    if (falta.length) lineas.push(`Falta: ${falta.join(' y ')}.`)
   }
-  if (l.fecha) lineas.push(`Fecha: ${l.fecha}${l.hora ? ` ${l.hora}` : ''}`)
-  if (l.kilometraje != null) lineas.push(`Km: ${n(l.kilometraje)}`)
-  else if (l.litros != null || l.importe != null) {
-    lineas.push('Km: no lo vi (o venía en 0). Mándame la foto del tablero o escríbelo: "km 205830".')
-  }
-  if (c.vale_folio) lineas.push(`Vale: ${c.vale_folio}`)
-  else if (c.vale_numero) lineas.push(`Vale: ${c.vale_numero} (todavía no está registrado; se liga en cuanto lo den de alta)`)
-  else if (l.contenido !== 'vale') lineas.push('No vi el número del vale. Si no lo mandaste, escríbelo: "vale 0020".')
-  if (l.tickets_en_foto > 1) lineas.push('⚠️ La foto trae varios tickets y solo leí uno: manda una foto de cada uno.')
-  lineas.push('', 'Si algo está mal, contéstame con el dato correcto (ej. "km 205830").')
-  return lineas.join('\n')
+
+  for (const nota of t.notas) lineas.push(nota)
+  lineas.push(capturas.length ? 'Si algo está mal, contéstame con el dato correcto.' : '')
+  return lineas.filter(Boolean).join('\n')
 }
 
 // ── Correcciones por texto ──────────────────────────────────────────────────
