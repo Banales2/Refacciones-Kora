@@ -57,6 +57,7 @@ function resumen(c: Captura): string {
   const l = lecturaEfectiva(c)
   const partes: string[] = []
   if (l.contenido === 'vale') partes.push('Foto del vale')
+  if (l.contenido === 'tablero') partes.push(c.tiene_foto ? 'Foto del tablero' : 'Km escrito por el chofer')
   if (l.litros != null) partes.push(formatLitros(l.litros) + ' L')
   if (l.importe != null) partes.push(formatMXN(l.importe))
   if (l.fecha) partes.push(l.fecha + (l.hora ? ` ${l.hora}` : ''))
@@ -398,7 +399,11 @@ export default function CapturasPendientes() {
                   <Card key={c.id} withBorder padding="sm" style={tarde ? { borderColor: 'var(--mantine-color-red-5)' } : undefined}>
                     <Stack gap="xs">
                       <Group gap="xs">
-                        <Text fw={600}>{c.vale_numero ? `Vale ${c.vale_numero}` : 'Sin número de vale'}</Text>
+                        <Text fw={600}>
+                          {c.lectura.contenido === 'tablero'
+                            ? 'Km del tablero: esperando su ticket'
+                            : c.vale_numero ? `Vale ${c.vale_numero}` : 'Sin número de vale'}
+                        </Text>
                         {tarde && <Badge color="red" variant="light">{c.dias} días sin registrarse el vale</Badge>}
                       </Group>
                       <FilaCaptura c={c} puedeAprobar={puedeAprobar} />

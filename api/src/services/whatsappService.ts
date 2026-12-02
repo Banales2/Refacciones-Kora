@@ -173,39 +173,27 @@ export async function procesarAviso(cuerpo: unknown): Promise<void> {
 //
 // Muchos tickets traen el km en 0 (el despachador no lo tecleó) y el chofer lo
 // manda aparte: la foto del tablero o un texto, antes o después del ticket.
-//
-// - Después: va al ticket que mandó en las últimas HORAS_KM_SUELTO horas.
-// - Antes (o sin ticket reciente): se guarda y se le pone al siguiente ticket
-//   que mande en ese plazo. Vive en memoria: si la API se reinicia en medio,
-//   se pierde, y el chofer recibe la foto del ticket sin km y se le vuelve a
-//   pedir.
+// Los dos quedan en la BASE como captura de tablero y se juntan con su ticket
+// (`capturasLigado.juntarTableros`): el km va al ticket de ese chofer que no lo
+// traiga, llegue antes o después. Antes vivía en memoria y se perdía: la API
+// corre en varias instancias y se reinicia.
 const HORAS_KM_SUELTO = 6
-const kmEnEspera = new Map<string, { km: number; expira: number }>()
 
-function tomarKmEnEspera(tel: string): number | null {
-  const k = kmEnEspera.get(tel)
-  kmEnEspera.delete(tel)
-  return k && k.expira > Date.now() ? k.km : null
-}
-
-/** El ticket reciente al que se refiere un km suelto, o null. */
+/** El ticket reciente al que se refiere una corrección, o null. */
 function deLasUltimasHoras(c: Captura | null): Captura | null {
   if (!c) return null
   const hace = (Date.now() - new Date(c.creado_en).getTime()) / 3_600_000
   return hace <= HORAS_KM_SUELTO ? c : null
 }
 
-/** Pone el km al ticket reciente, o lo guarda para el siguiente. Devuelve la respuesta. */
+/** Guarda un km suelto y lo junta con su ticket. Devuelve la respuesta. */
 async function aplicarKmSuelto(tel: string, km: number): Promise<string> {
-  const reciente = deLasUltimasHoras(await capturasRepo.findUltimaDeTelefono(tel))
-  if (reciente) {
-    await capturasService.corregir(reciente.id, { kilometraje: km }, { sucursalId: null })
-    const l = lecturaEfectiva(reciente)
-    const de = l.litros != null ? ` (ticket de ${n(l.litros, 3)} L)` : ''
-    return `Anotado ✏️ km ${n(km)} para tu última foto${de}.`
-  }
-  kmEnEspera.set(tel, { km, expira: Date.now() + HORAS_KM_SUELTO * 3_600_000 })
-  return `Anotado ✏️ km ${n(km)}. Se lo pongo al ticket que me mandes ahora.`
+  const c = await capturasService.crearKmSuelto(tel, null, km)
+  const ahora = await capturasRepo.findById(c.id)
+  const esperando = ahora?.estado === 'pendiente' && !ahora.vale_numero
+  return esperando
+    ? `Anotado ✏️ km ${n(km)}. Se lo pongo al ticket que me mandes.`
+    : `Anotado ✏️ km ${n(km)} para tu ticket.`
 }
 
 // ── Lo que le falta a la foto ───────────────────────────────────────────────
@@ -343,13 +331,14 @@ const SEGUNDOS_ALBUM = 8
 // Cada foto llega en su propia llamada al webhook y se procesan a la vez; la
 // tanda vive en memoria de la instancia. Si dos fotos caen en instancias
 // distintas, cada una contesta la suya: más mensajes, nada perdido.
-const SEGUNDOS_TANDA = 6
+// Corta: las fotos de un álbum llegan casi juntas, y las que se están leyendo
+// ya detienen la respuesta (`enCurso`); la espera solo cubre el hueco entre que
+// llega una y empieza la siguiente.
+const SEGUNDOS_TANDA = 3
 
 interface Tanda {
   capturas: number[]
   notas:    string[]
-  /** El km de una foto del tablero de esta tanda: se aplica al cerrarla. */
-  km:       number | null
   enCurso:  number
   ultima:   number
 }
@@ -357,12 +346,12 @@ const tandas = new Map<string, Tanda>()
 
 function tandaDe(tel: string): Tanda {
   let t = tandas.get(tel)
-  if (!t) { t = { capturas: [], notas: [], km: null, enCurso: 0, ultima: 0 }; tandas.set(tel, t) }
+  if (!t) { t = { capturas: [], notas: [], enCurso: 0, ultima: 0 }; tandas.set(tel, t) }
   return t
 }
 
 /** Lo que dejó una foto: su captura, o una nota para la respuesta. */
-type ResultadoFoto = { captura?: number; nota?: string; km?: number }
+type ResultadoFoto = { captura?: number; nota?: string }
 
 async function atenderFoto(tel: string, conductorId: number, mediaId: string): Promise<void> {
   ultimaFoto.set(tel, Date.now())
@@ -373,7 +362,6 @@ async function atenderFoto(tel: string, conductorId: number, mediaId: string): P
     const r = await procesarFoto(tel, conductorId, mediaId)
     if (r.captura != null) tanda.capturas.push(r.captura)
     if (r.nota) tanda.notas.push(r.nota)
-    if (r.km != null) tanda.km = r.km
   } finally {
     tanda.enCurso--
     tanda.ultima = Date.now()
@@ -383,32 +371,37 @@ async function atenderFoto(tel: string, conductorId: number, mediaId: string): P
   await new Promise((r) => setTimeout(r, SEGUNDOS_TANDA * 1000))
   if (tanda.enCurso > 0 || tanda.ultima !== mia || tandas.get(tel) !== tanda) return
   tandas.delete(tel)
-  await aplicarKmDeTanda(tel, tanda)
+  await cerrarTablerosDeTanda(tel, tanda)
   await enviarTexto(tel, await resumenDeTanda(tanda))
 }
 
 /**
- * El km del tablero va a los tickets de SU tanda que no lo traen. Se aplica
- * al cerrarla y no al leer el tablero: en un álbum el tablero puede leerse
- * antes que el ticket, y entonces "el ticket más reciente" sería el de una
- * carga anterior. Sin ticket en la tanda, va al reciente o al siguiente.
+ * Un tablero y un ticket de la misma tanda son la misma carga. Si el ticket ya
+ * traía km, `juntarTableros` no le toca nada (solo junta con tickets sin km);
+ * aquí se cierra ese tablero para que no se quede suelto en la bandeja, y si
+ * los dos km no coinciden se le dice al chofer cuál quedó.
  */
-async function aplicarKmDeTanda(tel: string, tanda: Tanda): Promise<void> {
-  if (tanda.km == null) return
+async function cerrarTablerosDeTanda(tel: string, tanda: Tanda): Promise<void> {
   const capturas = await capturasRepo.findByIds(tanda.capturas)
-  const tickets = capturas.filter((c) => {
+  const ticket = capturas.find((c) => {
     const l = lecturaEfectiva(c)
-    return l.litros != null || l.importe != null
+    return c.estado === 'pendiente' && (l.litros != null || l.importe != null)
   })
-  if (tickets.length) {
-    for (const c of tickets) {
-      if (lecturaEfectiva(c).kilometraje == null) {
-        await capturasService.corregir(c.id, { kilometraje: tanda.km }, { sucursalId: null })
-      }
+  if (!ticket) return
+  const kmTicket = lecturaEfectiva(ticket).kilometraje
+  for (const t of capturas) {
+    if (t.estado !== 'pendiente' || t.lectura.contenido !== 'tablero' || t.vale_numero) continue
+    const kmTablero = t.lectura.kilometraje
+    if (kmTicket != null && kmTablero != null && kmTicket !== kmTablero) {
+      tanda.notas.push(`El ticket dice km ${n(kmTicket)} y el tablero ${n(kmTablero)}; dejé el del ticket. `
+        + `Si es el del tablero, contéstame "km ${kmTablero}".`)
     }
-    return
+    if (ticket.vale_numero) {
+      await capturasRepo.heredarVale(t.id, ticket.vale_numero, ticket.vale_id, t.lectura)
+    } else {
+      await capturasRepo.descartar(t.id, `Tablero de la misma carga que la captura ${ticket.id}`, `whatsapp:${tel}`)
+    }
   }
-  tanda.notas.push(await aplicarKmSuelto(tel, tanda.km))
 }
 
 async function procesarFoto(tel: string, conductorId: number, mediaId: string): Promise<ResultadoFoto> {
@@ -417,16 +410,10 @@ async function procesarFoto(tel: string, conductorId: number, mediaId: string): 
     if (!(MEDIA_TYPES as readonly string[]).includes(tipo)) {
       return { nota: 'Un archivo no era una foto que pueda leer: mándalo como imagen.' }
     }
+    // El tablero también es captura: se junta con su ticket en la base.
     const captura = await capturasService.crearDesdeFoto(base64, tipo as MediaType, {
       creadoPor: `whatsapp:${tel}`, sucursalId: null, origen: 'whatsapp', telefono: tel, conductorId,
     })
-    // El km que mandó antes que el ticket, si el ticket no lo trae.
-    const l = lecturaEfectiva(captura)
-    const traeTicket = l.litros != null || l.importe != null
-    const enEspera = traeTicket ? tomarKmEnEspera(tel) : null
-    if (enEspera != null && l.kilometraje == null) {
-      await capturasService.corregir(captura.id, { kilometraje: enEspera }, { sucursalId: null })
-    }
     return { captura: captura.id }
   } catch (err) {
     if (err instanceof FotoDeTablero) {
@@ -434,8 +421,7 @@ async function procesarFoto(tel: string, conductorId: number, mediaId: string): 
         preguntoKm.set(tel, Date.now() + MINUTOS_PREGUNTA * 60_000)
         return { nota: 'El tablero salió movido o con reflejo y no leí el km.' }
       }
-      // Se aplica al cerrar la tanda (`aplicarKmDeTanda`).
-      return { km: err.km }
+      return { nota: await aplicarKmSuelto(tel, err.km) }
     }
     if (err instanceof ConflictError) return { nota: `Una foto ya la tenía: ${err.message}` }
     if (err instanceof ValidationError) return { nota: `${err.message} Mándala otra vez, derecha y con buena luz.` }
@@ -466,8 +452,14 @@ async function resumenDeTanda(t: Tanda): Promise<string> {
         + (l.despacho ? ` · desp. ${l.despacho}` : '')
         + (l.fecha ? ` · ${l.fecha}${l.hora ? ` ${l.hora}` : ''}` : ''))
     }
-    const km = lecturas.map(({ l }) => l.kilometraje).find((k) => k != null)
+    const km = tickets.map(({ l }) => l.kilometraje).find((k) => k != null)
     if (km != null) lineas.push(`Km: ${n(km)}`)
+    // Un tablero sin ticket en la tanda: su km espera al ticket.
+    const kmSuelto = lecturas.find(({ c, l }) => l.contenido === 'tablero' && c.estado === 'pendiente'
+      && !c.vale_numero)?.l.kilometraje
+    if (!tickets.length && kmSuelto != null) {
+      lineas.push(`Km ${n(kmSuelto)} anotado: se lo pongo al ticket que me mandes.`)
+    }
     const conVale = capturas.find((c) => c.vale_folio) ?? capturas.find((c) => c.vale_numero)
     if (conVale?.vale_folio) lineas.push(`Vale: ${conVale.vale_folio}`)
     else if (conVale?.vale_numero) lineas.push(`Vale: ${conVale.vale_numero} (aún no registrado; se liga cuando lo den de alta)`)
@@ -477,9 +469,13 @@ async function resumenDeTanda(t: Tanda): Promise<string> {
 
     // Lo que falta, en un solo renglón.
     const falta: string[] = []
-    if (!tickets.length) falta.push('la foto del ticket de la bomba')
-    else if (km == null) falta.push('el km ("km 205830" o foto del tablero)')
-    if (!conVale) falta.push('el vale ("vale 0020")')
+    if (!tickets.length) {
+      // Solo el tablero: su km ya quedó esperando al ticket.
+      if (kmSuelto == null) falta.push('la foto del ticket de la bomba')
+    } else if (km == null) {
+      falta.push('el km ("km 205830" o foto del tablero)')
+    }
+    if (!conVale && (tickets.length || kmSuelto == null)) falta.push('el vale ("vale 0020")')
     if (falta.length) lineas.push(`Falta: ${falta.join(' y ')}.`)
   }
 
@@ -562,7 +558,9 @@ async function atenderTexto(tel: string, texto: string): Promise<void> {
   }
   // Solo el km: puede llegar antes que el ticket, o ser de un ticket reciente.
   const soloKm = Object.keys(cambios).every((c) => c === 'kilometraje' || c === 'nota')
-  if (soloKm && cambios.kilometraje != null) {
+  const reciente = deLasUltimasHoras(captura)
+  const yaTeniaKm = reciente != null && lecturaEfectiva(reciente).kilometraje != null
+  if (soloKm && cambios.kilometraje != null && !yaTeniaKm) {
     await enviarTexto(tel, await aplicarKmSuelto(tel, cambios.kilometraje))
     return
   }

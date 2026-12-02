@@ -168,7 +168,7 @@ export async function juntarTableros(telefono: string): Promise<void> {
   const mias = (await capturasRepo.findPendientes())
     .filter((c) => c.origen === 'whatsapp' && c.telefono === telefono)
   const tableros = mias.filter((c) => c.lectura.contenido === 'tablero'
-    && c.lectura.kilometraje != null && c.vale_id == null && !c.vale_numero)
+    && lecturaEfectiva(c).kilometraje != null && c.vale_id == null && !c.vale_numero)
   const sinKm = mias.filter((c) => {
     const l = lecturaEfectiva(c)
     return (l.litros != null || l.importe != null) && l.kilometraje == null
@@ -180,7 +180,7 @@ export async function juntarTableros(telefono: string): Promise<void> {
       .sort((a, b) => horas(a.creado_en, t.creado_en) - horas(b.creado_en, t.creado_en))[0]
     if (!ticket) continue
     usados.add(ticket.id)
-    const km = t.lectura.kilometraje!
+    const km = lecturaEfectiva(t).kilometraje!
     // Las otras fotos de la misma carga (tanques del trailer) llevan el mismo km.
     const deLaCarga = ticket.vale_numero
       ? sinKm.filter((k) => numeroDeVale(k.vale_numero) === numeroDeVale(ticket.vale_numero))

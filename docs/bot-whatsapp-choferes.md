@@ -17,13 +17,20 @@ chofer ─► WhatsApp ─► Meta ─► POST /api/whatsapp/webhook
 
 El chofer manda ticket, vale y tablero juntos (un álbum) o seguidos. Las fotos
 de un chofer se juntan en una **tanda**: cada una se procesa en cuanto llega,
-pero la respuesta espera a que pasen 6 segundos sin fotos nuevas ni en proceso,
+pero la respuesta espera a que pasen 3 segundos sin fotos nuevas ni en proceso,
 y sale **un solo mensaje** con todo: un renglón por ticket, el km, el vale y, en
 un renglón, lo que falta.
 
-- El km de una foto del tablero se aplica **al cerrar la tanda**, a los tickets
-  de esa misma tanda: en un álbum el tablero puede leerse antes que el ticket, y
-  "el ticket más reciente" sería el de una carga anterior.
+- **El km aparte vive en la base, no en memoria.** La foto del tablero (y el km
+  escrito antes del ticket) se guarda como captura de tablero y se junta con su
+  ticket en `capturasLigado.juntarTableros`: el ticket de ese chofer más
+  cercano en el tiempo (2 h) **que no traiga km**. Esa condición evita que le
+  caiga a la carga anterior, que ya tiene el suyo. Funciona aunque el tablero y
+  el ticket caigan en instancias distintas o la API se reinicie en medio.
+- El tablero juntado queda en el grupo de su vale, con su foto como evidencia
+  del km.
+- Un "tablero" con litros o importe leídos es un ticket tomado frente al
+  tablero, y se trata como ticket.
 - El aviso "no soportado" que Meta manda junto con un álbum no contesta nada.
 - La tanda vive en memoria de la instancia: si dos fotos caen en instancias
   distintas, cada una contesta la suya (más mensajes, nada perdido).
@@ -43,7 +50,7 @@ un renglón, lo que falta.
   de **su última foto pendiente de las últimas 48 h**. Se guarda en
   `correccion`, aparte de lo leído; en la bandeja sale "Corregido por el chofer:
   Km: 205803 → 205830". Escribir el vale lo liga.
-- **Kilometraje aparte**: muchos tickets traen el km en 0 (el despachador no
+- **Kilometraje aparte** (ver "Una respuesta por tanda" para cómo se junta): muchos tickets traen el km en 0 (el despachador no
   lo tecleó). Un km en ceros cuenta como "no viene", y el lector lo busca en el
   vale. Si tampoco está, el bot lo pide. El chofer lo manda como **foto del
   tablero** (el lector la reconoce: `contenido = tablero`, odómetro total, nunca

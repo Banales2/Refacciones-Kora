@@ -351,6 +351,8 @@ export async function findUltimaDeTelefono(telefono: string, horas = 48): Promis
     .query(`${SELECT_CAPTURA}
             WHERE cr.estado = 'pendiente' AND cr.origen = 'whatsapp' AND cr.telefono = @tel
               AND cr.creado_en >= DATEADD(hour, -@horas, SYSUTCDATETIME())
+              -- El tablero no es "su foto" para corregir: es un km para otra.
+              AND ISNULL(JSON_VALUE(cr.lectura, '$.contenido'), '') <> 'tablero'
             ORDER BY cr.creado_en DESC, cr.id DESC`)
   return r.recordset[0] ? aCaptura(r.recordset[0]) : null
 }
