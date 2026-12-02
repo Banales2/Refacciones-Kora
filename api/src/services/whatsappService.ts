@@ -38,6 +38,25 @@ import { fechaMexico } from '../shared/fechaMexico'
 const env = (k: string) => process.env[k]?.trim() || ''
 const graph = () => `https://graph.facebook.com/${env('WHATSAPP_GRAPH_VERSION') || 'v23.0'}`
 
+// ── Bitácora para diagnosticar ──────────────────────────────────────────────
+//
+// Lo que pasó con los últimos avisos, para la página de diagnóstico del admin.
+// Sin esto, un bot que no contesta no dice por qué: Meta no avisa si la firma
+// no coincide, ni el chofer ve el error de un token vencido. En memoria y
+// corta a propósito: es para revisar la configuración, no un historial.
+export interface EventoWa { fecha: string; tipo: string; detalle: string }
+const bitacora: EventoWa[] = []
+export function anotar(tipo: string, detalle: string): void {
+  bitacora.unshift({ fecha: new Date().toISOString(), tipo, detalle: detalle.slice(0, 500) })
+  if (bitacora.length > 40) bitacora.length = 40
+}
+export function eventos(): EventoWa[] {
+  return [...bitacora]
+}
+
+/** Las últimas 4 cifras de un teléfono: lo justo para reconocerlo en la bitácora. */
+const finDe = (tel: string) => `…${tel.slice(-4)}`
+
 // ── Webhook: verificación y firma ───────────────────────────────────────────
 
 /** El alta del webhook en Meta: contesta el reto si la palabra coincide. */
@@ -82,7 +101,13 @@ export async function enviarTexto(telefono10: string, texto: string): Promise<vo
       type: 'text', text: { body: texto.slice(0, 4000) },
     }),
   })
-  if (!r.ok) console.error('[whatsapp] no se pudo enviar', r.status, await r.text().catch(() => ''))
+  if (!r.ok) {
+    const error = await r.text().catch(() => '')
+    console.error('[whatsapp] no se pudo enviar', r.status, error)
+    anotar('envio_fallido', `A ${finDe(telefono10)}: HTTP ${r.status} ${error}`)
+  } else {
+    anotar('respuesta', `Contestado a ${finDe(telefono10)}`)
+  }
 }
 
 /** Baja una foto de Meta: primero su URL (vive unos minutos), luego los bytes. */
@@ -125,10 +150,12 @@ export async function procesarAviso(cuerpo: unknown): Promise<void> {
       // Los avisos de "entregado" o "leído" no traen `messages`: se ignoran.
       for (const m of c.value?.messages ?? []) {
         if (yaAtendido(m.id)) continue
+        anotar('mensaje', `De ${finDe(m.from)}: ${m.type}`)
         try {
           await atenderMensaje(m)
         } catch (err) {
           console.error('[whatsapp] error al atender', m.id, err)
+          anotar('error', `Al atender ${m.type} de ${finDe(m.from)}: ${(err as Error)?.message ?? err}`)
         }
       }
     }
@@ -183,6 +210,7 @@ async function atenderMensaje(m: MensajeWa): Promise<void> {
   if (!tel) return
   const chofer = await conductoresService.porTelefono(tel)
   if (!chofer) {
+    anotar('desconocido', `${finDe(tel)} no es el teléfono de ningún chofer activo`)
     await enviarTexto(tel, 'Este número no está registrado como chofer de Transportes Kora. '
       + 'Pide en la oficina que lo den de alta en el catálogo de choferes.')
     return
@@ -223,6 +251,7 @@ async function atenderFoto(tel: string, conductorId: number, mediaId: string): P
       await enviarTexto(tel, `${err.message} Mándala otra vez, derecha y con buena luz.`)
     } else {
       console.error('[whatsapp] foto', err)
+      anotar('error', `Foto de ${finDe(tel)}: ${(err as Error)?.message ?? err}`)
       await enviarTexto(tel, 'No pude procesar la foto. Inténtalo en unos minutos; si sigue fallando, entrégala en la oficina.')
     }
   }
@@ -323,4 +352,36 @@ async function atenderTexto(tel: string, texto: string): Promise<void> {
     .map(([campo, v]) => `${campo === 'vale_folio' ? 'vale' : campo}: ${v}`)
   await enviarTexto(tel, `Anotado ✏️ ${dichos.join(', ') || 'tu nota'}. La oficina lo verá al revisar.`
     + (cambios.vale_folio && corregida.vale_folio ? `\nVale ${corregida.vale_folio} ligado.` : ''))
+}
+
+// ── Diagnóstico ─────────────────────────────────────────────────────────────
+
+/**
+ * Revisa la configuración: qué variables faltan, y si el token y el número
+ * sirven (pregunta a Meta por el número). No muestra ningún secreto.
+ */
+export async function diagnostico() {
+  const variables = Object.fromEntries(
+    ['WHATSAPP_TOKEN', 'WHATSAPP_PHONE_NUMBER_ID', 'WHATSAPP_APP_SECRET', 'WHATSAPP_VERIFY_TOKEN',
+     'WHATSAPP_GRAPH_VERSION', 'ANTHROPIC_API_KEY']
+      .map((k) => [k, env(k) ? 'configurada' : 'FALTA']),
+  )
+  let numero: unknown = 'sin revisar'
+  if (env('WHATSAPP_TOKEN') && env('WHATSAPP_PHONE_NUMBER_ID')) {
+    try {
+      const r = await graphFetch(`${graph()}/${env('WHATSAPP_PHONE_NUMBER_ID')}?fields=display_phone_number,verified_name`)
+      numero = r.ok ? await r.json() : `Meta respondió HTTP ${r.status}: ${await r.text()}`
+    } catch (err) {
+      numero = `No se pudo preguntar a Meta: ${(err as Error).message}`
+    }
+  }
+  return {
+    variables,
+    version_graph: graph(),
+    numero_del_bot: numero,
+    eventos: eventos(),
+    nota: 'Los eventos viven en memoria: se borran si la API se reinicia. '
+      + 'Si no aparece ningún "mensaje" después de escribirle al bot, Meta no está llegando '
+      + '(campo messages sin suscribir) o la firma no coincide (WHATSAPP_APP_SECRET).',
+  }
 }
