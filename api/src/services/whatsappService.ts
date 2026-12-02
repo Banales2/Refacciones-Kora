@@ -129,6 +129,8 @@ interface MensajeWa {
   text?: { body: string }
   image?: { id: string; mime_type?: string }
   document?: { id: string; mime_type?: string }
+  /** En los `unsupported`: por qué Meta no lo dejó pasar. */
+  errors?: { code?: number; title?: string; message?: string; error_data?: { details?: string } }[]
 }
 
 // Meta reintenta si no le contestamos a tiempo; el mismo mensaje no se
@@ -300,6 +302,17 @@ async function atenderMensaje(m: MensajeWa): Promise<void> {
   const medio = m.image ?? (m.document?.mime_type?.startsWith('image/') ? m.document : undefined)
   if (medio) return atenderFoto(tel, chofer.id, medio.id)
   if (m.type === 'text' && m.text?.body) return atenderTexto(tel, m.text.body)
+  if (m.type === 'unsupported') {
+    // WhatsApp no le pasa al bot algunas fotos (las de "ver una vez", entre
+    // otras). Lo que diga Meta va al diagnóstico para saber cuál fue.
+    const porQue = (m.errors ?? [])
+      .map((e) => [e.code, e.title, e.message, e.error_data?.details].filter(Boolean).join(' · '))
+      .join(' | ')
+    anotar('no_soportado', `De ${finDe(tel)}: ${porQue || 'Meta no dijo por qué'}`)
+    await enviarTexto(tel, 'Esa foto no me llegó: WhatsApp no me deja ver algunas fotos (por ejemplo las de '
+      + '"ver una vez"). Mándala otra vez como foto normal.')
+    return
+  }
   await enviarTexto(tel, `Solo puedo recibir fotos y texto. ${AYUDA}`)
 }
 
