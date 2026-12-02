@@ -139,3 +139,63 @@ export async function juntarTanques(): Promise<void> {
     await capturasRepo.heredarVale(c.id, h.vale_numero!, valeId, lectura)
   }
 }
+
+// ── El tablero con su ticket ────────────────────────────────────────────────
+//
+// Muchos tickets traen el km en 0 y el chofer manda aparte la foto del tablero
+// (o escribe el km), antes o después del ticket. Las dos quedan en la bandeja
+// y se juntan aquí, en la base: no en memoria, porque la API corre en varias
+// instancias y el ticket puede caer en otra.
+
+/** Qué tan lejos en el tiempo pueden estar el tablero y su ticket. */
+const HORAS_TABLERO = 2
+
+function horas(a: string | Date, b: string | Date): number {
+  return Math.abs(new Date(a).getTime() - new Date(b).getTime()) / 3_600_000
+}
+
+/**
+ * Junta los tableros sueltos de este teléfono con su ticket: el más cercano en
+ * el tiempo, dentro de HORAS_TABLERO, QUE NO TRAIGA KM. Esa condición es la que
+ * evita que el km le caiga a la carga anterior del chofer, que ya tiene el
+ * suyo; si el ticket nuevo todavía no llega, el tablero espera.
+ *
+ * Al juntarse, el km pasa al ticket como corrección (quien aprueba ve de dónde
+ * salió) y el tablero entra al grupo de su vale, con su foto como evidencia.
+ * Si el ticket aún no tiene vale, el tablero ya sirvió y se descarta.
+ */
+export async function juntarTableros(telefono: string): Promise<void> {
+  const mias = (await capturasRepo.findPendientes())
+    .filter((c) => c.origen === 'whatsapp' && c.telefono === telefono)
+  const tableros = mias.filter((c) => c.lectura.contenido === 'tablero'
+    && c.lectura.kilometraje != null && c.vale_id == null && !c.vale_numero)
+  const sinKm = mias.filter((c) => {
+    const l = lecturaEfectiva(c)
+    return (l.litros != null || l.importe != null) && l.kilometraje == null
+  })
+  const usados = new Set<number>()
+  for (const t of tableros) {
+    const ticket = sinKm
+      .filter((k) => !usados.has(k.id) && horas(k.creado_en, t.creado_en) <= HORAS_TABLERO)
+      .sort((a, b) => horas(a.creado_en, t.creado_en) - horas(b.creado_en, t.creado_en))[0]
+    if (!ticket) continue
+    usados.add(ticket.id)
+    const km = t.lectura.kilometraje!
+    // Las otras fotos de la misma carga (tanques del trailer) llevan el mismo km.
+    const deLaCarga = ticket.vale_numero
+      ? sinKm.filter((k) => numeroDeVale(k.vale_numero) === numeroDeVale(ticket.vale_numero))
+      : [ticket]
+    for (const k of deLaCarga) {
+      usados.add(k.id)
+      await capturasRepo.corregir(k.id, { ...(k.correccion ?? {}), kilometraje: km }, k.vale_numero, false)
+    }
+    if (ticket.vale_numero) {
+      await capturasRepo.heredarVale(t.id, ticket.vale_numero, ticket.vale_id, {
+        ...t.lectura,
+        avisos: [...t.lectura.avisos, `Km ${km.toLocaleString('es-MX')} puesto al ticket de esta carga.`],
+      })
+    } else {
+      await capturasRepo.descartar(t.id, `Km ${km} puesto a la captura ${ticket.id}`, `whatsapp:${telefono}`)
+    }
+  }
+}

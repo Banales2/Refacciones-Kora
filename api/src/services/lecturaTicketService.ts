@@ -83,7 +83,7 @@ Del ticket de la bomba:
 - estacion: el nombre de la gasolinera, p. ej. "Gasolinera Vazquez", "Servigaso Flogas Las Juntas", "Gasolinera Dakota de Occidente".
 - kilometraje: el del ticket ("Kilometraje: 0000075295" es 75295; "Odometro 205803"). Ignora "Rendimiento" y "Rend". Un kilometraje en 0 o en puros ceros ("0000000000") es que el despachador no lo capturó: cuenta como que el ticket NO lo trae. Si el ticket no lo trae (o no hay ticket) y el vale tiene "KILOMETROS" escrito a mano, usa ese. Si la foto trae ticket o vale, no lo leas del tablero del vehículo que salga atrás.
 
-Foto del tablero: a veces el chofer manda aparte la foto del tablero para dar el kilometraje. Si la foto es SOLO del tablero u odómetro (sin ticket ni vale), contenido es "tablero" y kilometraje es el odómetro TOTAL (el que dice ODO o el número grande con "km"), nunca el parcial (TRIP, TRIP A/B) ni la velocidad. Deja todo lo demás vacío.
+Foto del tablero: a veces el chofer manda aparte la foto del tablero para dar el kilometraje. Muchas fotos de ticket se toman frente al tablero: si en la foto aparece un ticket de bomba (aunque el tablero se vea atrás y bien), contenido es "ticket" o "ambos", NUNCA "tablero". Solo si la foto es del tablero u odómetro SIN ningún ticket ni vale, contenido es "tablero" y kilometraje es el odómetro TOTAL (el que dice ODO o el número grande con "km"), nunca el parcial (TRIP, TRIP A/B) ni la velocidad. Deja todo lo demás vacío.
 - placas: las impresas en el ticket junto a "Placas". Si lo impreso no parece una placa (solo dígitos, como "00016140"), null.
 
 Del vale (escrito a mano, salvo el folio y la sucursal):
@@ -264,7 +264,10 @@ async function depurar(crudo: z.infer<typeof LecturaModelo>, catalogo: Catalogo)
     avisos.push(`La foto trae ${ticketsEnFoto} tickets y solo se leyó uno. `
       + 'Sube una foto de cada ticket, o captura los demás a mano.')
   }
-  const contenido = l.contenido as LecturaTicket['contenido']
+  // Un "tablero" con litros o importe leídos es un ticket tomado frente al
+  // tablero: tratarlo como tablero perdería el ticket entero.
+  const contenido = (l.contenido === 'tablero' && (l.litros != null || l.importe != null)
+    ? 'ticket' : l.contenido) as LecturaTicket['contenido']
 
   const fecha = fechaValida(l.fecha, 'del ticket', avisos)
   const valeFecha = fechaValida(l.vale_fecha, 'del vale', avisos)

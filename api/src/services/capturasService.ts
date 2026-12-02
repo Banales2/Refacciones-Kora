@@ -1,10 +1,10 @@
 import * as repo from '../repositories/capturasRepo'
 import type { Captura, CorreccionCaptura } from '../repositories/capturasRepo'
 import * as recargasService from './recargasService'
-import { juntarTanques, ligarCaptura } from './capturasLigado'
+import { juntarTableros, juntarTanques, ligarCaptura } from './capturasLigado'
 import { calcularAlertas } from './capturasAlertas'
 import { createHash } from 'crypto'
-import { leerTicket, type MediaType } from './lecturaTicketService'
+import { leerTicket, type LecturaTicket, type MediaType } from './lecturaTicketService'
 import type { RecargaCreate } from '../schemas/recargaSchema'
 import { ConflictError, NotFoundError, ValidationError } from '../shared/errors'
 import { type Alcance, soloDeSucursal } from '../shared/alcance'
@@ -50,7 +50,13 @@ export async function crearDesdeFoto(
       : `Esta foto ya se registró en la recarga ${previa.recarga_id}.`)
   }
   const lectura = await leerTicket(imagenBase64, mediaType)
-  if (lectura.contenido === 'tablero') throw new FotoDeTablero(lectura.kilometraje)
+  // El tablero se guarda solo si llegó por WhatsApp y se leyó el km: ahí se
+  // sabe de qué chofer es y se junta con su ticket (`juntarTableros`). En la
+  // oficina no se sabe de quién es; el km se captura al revisar.
+  const esWhatsapp = quien.origen === 'whatsapp' && !!quien.telefono
+  if (lectura.contenido === 'tablero' && (!esWhatsapp || lectura.kilometraje == null)) {
+    throw new FotoDeTablero(lectura.kilometraje)
+  }
   const id = await repo.create({
     creadoPor:   quien.creadoPor,
     origen:      quien.origen ?? 'app',
@@ -69,6 +75,30 @@ export async function crearDesdeFoto(
   // Otro tanque de la misma carga: la foto sin vale se junta con la que lo
   // trae, sea esta la que llegó primero o la segunda.
   await juntarTanques()
+  // El km del tablero con el ticket del mismo chofer, llegue antes o después.
+  if (esWhatsapp) await juntarTableros(quien.telefono!)
+  return (await repo.findById(id))!
+}
+
+/**
+ * Un km que el chofer escribió antes de mandar el ticket. Se guarda como una
+ * captura de tablero sin foto, en la base y no en memoria: la API corre en
+ * varias instancias y se reinicia, y el ticket puede caer en otra. Se junta
+ * con su ticket como la foto del tablero (`juntarTableros`).
+ */
+export async function crearKmSuelto(telefono: string, conductorId: number | null, km: number): Promise<Captura> {
+  const lectura: LecturaTicket = {
+    contenido: 'tablero', tickets_en_foto: 0, fecha: null, hora: null, litros: null, importe: null,
+    producto: null, despacho: null, kilometraje: km, placas: null, estacion: null, permiso_cre: null,
+    gasolinera_id: null, vale_folio: null, vale_fecha: null, vale_chofer: null, vale_sucursal: null,
+    conductor_id: null, vehiculo_id: null, vehiculo_label: null, sucursal_id: null,
+    avisos: ['Km que el chofer escribió por WhatsApp (sin foto del tablero).'],
+  }
+  const id = await repo.create({
+    creadoPor: `whatsapp:${telefono}`, origen: 'whatsapp', telefono, conductorId, sucursalId: null,
+    lectura, valeNumero: null, foto: null, fotoTipo: null, fotoHash: null,
+  })
+  await juntarTableros(telefono)
   return (await repo.findById(id))!
 }
 
