@@ -201,13 +201,94 @@ async function aplicarKmSuelto(tel: string, km: number): Promise<string> {
   return `Anotado ✏️ km ${n(km)}. Se lo pongo al ticket que me mandes ahora.`
 }
 
+// ── Lo que le falta a la foto ───────────────────────────────────────────────
+//
+// Un número solo ("38968") se toma como el dato que falta, pero SOLO si falta
+// uno: si faltan varios, no se adivina cuál es y se le pide que lo diga.
+
+type Faltante = 'km' | 'vale' | 'litros' | 'importe'
+const NOMBRE_FALTANTE: Record<Faltante, string> = {
+  km: 'el kilometraje', vale: 'el número de vale', litros: 'los litros', importe: 'el importe',
+}
+const EJEMPLO_FALTANTE: Record<Faltante, string> = {
+  km: '"km 38968"', vale: '"vale 0106"', litros: '"litros 38.76"', importe: '"importe 929.85"',
+}
+
+/** Lo que el bot le pidió (o le pediría) a esta foto. */
+function faltantes(c: Captura): Faltante[] {
+  const l = lecturaEfectiva(c)
+  const traeTicket = l.litros != null || l.importe != null
+  const f: Faltante[] = []
+  if (traeTicket) {
+    if (l.litros == null) f.push('litros')
+    if (l.importe == null) f.push('importe')
+    if (l.kilometraje == null) f.push('km')
+  }
+  if (!c.vale_folio && !c.vale_numero && l.contenido !== 'vale') f.push('vale')
+  return f
+}
+
+// La única pregunta que el bot hace SIN una foto de ticket detrás: el km de un
+// tablero que no se pudo leer. Mientras esté en pie, un número solo es ese km.
+const preguntoKm = new Map<string, number>()
+const MINUTOS_PREGUNTA = 30
+
+/** "38968", "38,968", "38 968": el número, o null si el texto trae algo más. */
+function numeroSolo(texto: string): number | null {
+  const t = texto.trim()
+  if (!/^\d[\d,.\s]*$/.test(t)) return null
+  // Coma y espacio son separadores de miles. Un punto con 3 cifras detrás
+  // también ("38.968" es 38968 km); con 1 o 2, es decimal.
+  let limpio = t.replace(/[\s,]/g, '')
+  if (/^\d+\.\d{3}$/.test(limpio)) limpio = limpio.replace('.', '')
+  const v = Number(limpio)
+  return Number.isFinite(v) && v > 0 ? v : null
+}
+
+/** Un número solo: a qué dato va, o qué preguntarle. Devuelve la respuesta para el chofer. */
+async function atenderNumeroSolo(
+  tel: string, valor: number, reciente: Captura | null, texto: string,
+): Promise<string> {
+  const pidioKm = (preguntoKm.get(tel) ?? 0) > Date.now()
+  if (pidioKm) {
+    preguntoKm.delete(tel)
+    return aplicarKmSuelto(tel, valor)
+  }
+  if (!reciente) {
+    return `¿Qué dato es ${valor}? Escríbelo así: "km ${valor}". ${AYUDA}`
+  }
+  const f = faltantes(reciente)
+  if (f.length > 1) {
+    return `Me faltan varios datos de tu última foto (${f.map((x) => NOMBRE_FALTANTE[x]).join(', ')}). `
+      + `Dime cuál es ${valor}, por ejemplo: ${f.map((x) => EJEMPLO_FALTANTE[x]).join(' o ')}.`
+  }
+  if (f.length === 0) {
+    return `¿Qué dato es ${valor}? Escríbelo con su nombre, por ejemplo: "km ${valor}" o "litros ${valor}".`
+  }
+  const campo = f[0]
+  if (campo === 'km') return aplicarKmSuelto(tel, valor)
+  const cambios: CorreccionCaptura =
+    // El vale tal como lo escribió: "0106", no 106.
+    campo === 'vale'   ? { vale_folio: texto.replace(/\D/g, '').slice(0, 30) }
+    : campo === 'litros' ? { litros: Math.round(valor * 1000) / 1000 }
+    : { importe: Math.round(valor * 100) / 100 }
+  const corregida = await capturasService.corregir(reciente.id, cambios, { sucursalId: null })
+  return `Anotado ✏️ ${NOMBRE_FALTANTE[campo]}: ${campo === 'vale' ? cambios.vale_folio : valor}.`
+    + (campo === 'vale' && corregida.vale_folio ? ` Vale ${corregida.vale_folio} ligado.` : '')
+}
+
 const AYUDA =
   'Mándame la foto del ticket de la bomba y la del vale (pueden ir juntas en una foto). '
   + 'Si un dato que te leí está mal, contéstame con el correcto, por ejemplo: "km 205830".'
 
 async function atenderMensaje(m: MensajeWa): Promise<void> {
   const tel = telefonoMx(m.from)
-  if (!tel) return
+  if (!tel) {
+    // Solo choferes de México. El botón "Probar" de Meta manda desde un
+    // número de EE. UU. (+1 631 555 1181): cae aquí.
+    anotar('ignorado', `${finDe(m.from)} no es un número de México de 10 dígitos`)
+    return
+  }
   const chofer = await conductoresService.porTelefono(tel)
   if (!chofer) {
     anotar('desconocido', `${finDe(tel)} no es el teléfono de ningún chofer activo`)
@@ -242,9 +323,11 @@ async function atenderFoto(tel: string, conductorId: number, mediaId: string): P
     await enviarTexto(tel, resumenParaChofer(captura))
   } catch (err) {
     if (err instanceof FotoDeTablero) {
+      if (err.km == null) preguntoKm.set(tel, Date.now() + MINUTOS_PREGUNTA * 60_000)
       await enviarTexto(tel, err.km != null
         ? await aplicarKmSuelto(tel, err.km)
-        : 'Vi el tablero pero no alcancé a leer el kilometraje. Escríbelo, por ejemplo: "km 205830".')
+        : 'Vi el tablero pero no alcancé a leer el kilometraje (la foto salió movida o con reflejo). '
+          + 'Escríbelo, por ejemplo "km 205830", o tómala otra vez con el celular quieto.')
     } else if (err instanceof ConflictError) {
       await enviarTexto(tel, `Esa foto ya la tenía. ${err.message}`)
     } else if (err instanceof ValidationError) {
@@ -302,13 +385,33 @@ const CorreccionModelo = z.object({
 
 async function atenderTexto(tel: string, texto: string): Promise<void> {
   const captura = await capturasRepo.findUltimaDeTelefono(tel)
+
+  // Un número solo: va al dato que falta, si falta uno. No pasa por el modelo.
+  const valor = numeroSolo(texto)
+  if (valor != null) {
+    await enviarTexto(tel, await atenderNumeroSolo(tel, valor, deLasUltimasHoras(captura), texto))
+    return
+  }
+
+  // Con lo leído y lo que falta a la vista, "es 38968" o "el kilometraje
+  // 38968" se entienden aunque no digan "km".
+  let contexto = 'No hay una foto reciente de este chofer.'
+  if (captura) {
+    const l = lecturaEfectiva(captura)
+    const f = faltantes(captura)
+    contexto = `Lo leído de su última foto: litros ${l.litros ?? 'no leído'}, importe ${l.importe ?? 'no leído'}, `
+      + `km ${l.kilometraje ?? 'no leído'}, vale ${captura.vale_folio ?? captura.vale_numero ?? 'no leído'}, `
+      + `despacho ${l.despacho ?? 'no leído'}, fecha ${l.fecha ?? 'no leída'}. `
+      + (f.length ? `Le falta: ${f.map((x) => NOMBRE_FALTANTE[x]).join(', ')}. ` : 'No le falta nada. ')
+      + (f.length > 1 ? 'Como falta más de un dato, un número sin decir qué es NO es corrección. ' : '')
+  }
   const r = await anthropic().messages.parse({
     model: modelo(),
     max_tokens: 4000,
     output_config: { effort: 'low', format: zodOutputFormat(CorreccionModelo) },
     system: `Un chofer de Transportes Kora mandó la foto de un ticket de combustible y ahora escribe por WhatsApp. `
       + `Si corrige o agrega datos de esa carga, extráelos; deja vacío (o null) lo que no mencione. `
-      + `"km", "kilometraje" u "odómetro" es el kilometraje. Hoy es ${fechaMexico()}. `
+      + `"km", "kilometraje" u "odómetro" es el kilometraje. Hoy es ${fechaMexico()}. ${contexto} `
       + `Si solo saluda, agradece o pregunta algo, es_correccion es false.`,
     messages: [{ role: 'user', content: texto.slice(0, 1000) }],
   })
