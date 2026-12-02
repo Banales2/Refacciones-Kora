@@ -303,12 +303,18 @@ async function atenderMensaje(m: MensajeWa): Promise<void> {
   if (medio) return atenderFoto(tel, chofer.id, medio.id)
   if (m.type === 'text' && m.text?.body) return atenderTexto(tel, m.text.body)
   if (m.type === 'unsupported') {
-    // WhatsApp no le pasa al bot algunas fotos (las de "ver una vez", entre
-    // otras). Lo que diga Meta va al diagnóstico para saber cuál fue.
     const porQue = (m.errors ?? [])
       .map((e) => [e.code, e.title, e.message, e.error_data?.details].filter(Boolean).join(' · '))
       .join(' | ')
     anotar('no_soportado', `De ${finDe(tel)}: ${porQue || 'Meta no dijo por qué'}`)
+    // Varias fotos mandadas juntas llegan como un álbum: cada foto por
+    // separado, más un aviso del álbum que Meta marca como no soportado. Si en
+    // unos segundos llegan fotos de este chofer, era eso y no se dice nada.
+    // Si no llega ninguna, la foto de verdad no pasó (las de "ver una vez",
+    // por ejemplo) y se le pide reenviarla.
+    const desde = Date.now() - SEGUNDOS_ALBUM * 1000
+    await new Promise((r) => setTimeout(r, SEGUNDOS_ALBUM * 1000))
+    if ((ultimaFoto.get(tel) ?? 0) >= desde) return
     await enviarTexto(tel, 'Esa foto no me llegó: WhatsApp no me deja ver algunas fotos (por ejemplo las de '
       + '"ver una vez"). Mándala otra vez como foto normal.')
     return
@@ -316,7 +322,13 @@ async function atenderMensaje(m: MensajeWa): Promise<void> {
   await enviarTexto(tel, `Solo puedo recibir fotos y texto. ${AYUDA}`)
 }
 
+// Cuándo llegó la última foto de cada chofer: decide si un "no soportado" era
+// solo el aviso de un álbum (ver `atenderMensaje`).
+const ultimaFoto = new Map<string, number>()
+const SEGUNDOS_ALBUM = 8
+
 async function atenderFoto(tel: string, conductorId: number, mediaId: string): Promise<void> {
+  ultimaFoto.set(tel, Date.now())
   try {
     const { base64, tipo } = await bajarMedio(mediaId)
     if (!(MEDIA_TYPES as readonly string[]).includes(tipo)) {
