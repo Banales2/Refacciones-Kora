@@ -150,7 +150,11 @@ export async function procesarAviso(cuerpo: unknown): Promise<void> {
   for (const e of entradas) {
     for (const c of e.changes ?? []) {
       // Los avisos de "entregado" o "leído" no traen `messages`: se ignoran.
-      for (const m of c.value?.messages ?? []) {
+      // Los "no soportados" al final: si vienen junto con las fotos de un
+      // álbum, las fotos ya quedaron anotadas cuando se revisa el aviso.
+      const mensajes = [...(c.value?.messages ?? [])]
+        .sort((a, b) => Number(a.type === 'unsupported') - Number(b.type === 'unsupported'))
+      for (const m of mensajes) {
         if (yaAtendido(m.id)) continue
         anotar('mensaje', `De ${finDe(m.from)}: ${m.type}`)
         try {
