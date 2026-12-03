@@ -52,6 +52,9 @@ const bitacora: EventoWa[] = []
 export function anotar(tipo: string, detalle: string): void {
   bitacora.unshift({ fecha: new Date().toISOString(), tipo, detalle: detalle.slice(0, 500) })
   if (bitacora.length > 40) bitacora.length = 40
+  // También a la base: la memoria es de una sola instancia, y el diagnóstico
+  // casi nunca cae en la que atendió el mensaje.
+  void whatsappRepo.anotarEvento(tipo, detalle)
 }
 export function eventos(): EventoWa[] {
   return [...bitacora]
@@ -347,7 +350,11 @@ async function atenderFoto(tel: string, conductorId: number, mediaId: string, id
   await new Promise((res) => setTimeout(res, QUIETO_MS + 300))
   const tanda = await whatsappRepo.reclamarTanda(tel, QUIETO_MS)
   // Vacío: otra foto de la tanda sigue en proceso o terminó después; ella contesta.
-  if (!tanda.length) return
+  if (!tanda.length) {
+    anotar('tanda', `Foto de ${finDe(tel)} (mensaje ${idMensaje}): no le toca contestar`)
+    return
+  }
+  anotar('tanda', `Foto de ${finDe(tel)} (mensaje ${idMensaje}): contesta por ${tanda.length} foto(s)`)
   const capturas = tanda.map((t) => t.captura_id).filter((id): id is number => id != null)
   const notas = tanda.map((t) => t.nota).filter((x): x is string => !!x)
   await cerrarTablerosDeTanda(tel, capturas, notas)
@@ -600,7 +607,9 @@ export async function diagnostico() {
     variables,
     version_graph: graph(),
     numero_del_bot: numero,
-    eventos: eventos(),
+    // De la base: lo que pasó en cualquier instancia.
+    mensajes: await whatsappRepo.ultimos(40).catch((err) => `No se pudo leer whatsapp_mensajes: ${(err as Error).message}`),
+    eventos_de_esta_instancia: eventos(),
     nota: 'Los eventos viven en memoria: se borran si la API se reinicia. '
       + 'Si no aparece ningún "mensaje" después de escribirle al bot, Meta no está llegando '
       + '(campo messages sin suscribir) o la firma no coincide (WHATSAPP_APP_SECRET).',

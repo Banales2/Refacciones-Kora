@@ -80,3 +80,33 @@ export async function llegoFotoDesde(telefono: string, desde: Date): Promise<boo
             WHERE telefono = @tel AND tipo = 'foto' AND recibido_en >= @desde`)
   return r.recordset.length > 0
 }
+
+/**
+ * Anota un evento del bot para el diagnóstico (un error, un envío fallido, quién
+ * contestó una tanda). En la base y no en memoria: la página de diagnóstico la
+ * atiende una instancia y los mensajes otra. Usa la misma tabla con tipo
+ * "log:…" y un id propio. Nunca falla: si no se puede anotar, se pierde el dato.
+ */
+export async function anotarEvento(tipo: string, detalle: string): Promise<void> {
+  try {
+    const pool = await getPool()
+    await pool.request()
+      .input('mid',  sql.NVarChar(200), `log:${Date.now()}:${Math.random().toString(36).slice(2)}`)
+      .input('tipo', sql.NVarChar(20), `log:${tipo}`.slice(0, 20))
+      .input('nota', sql.NVarChar(400), detalle.slice(0, 400))
+      .query(`INSERT INTO whatsapp_mensajes (mensaje_id, telefono, tipo, nota, terminado_en, respondido_en)
+              VALUES (@mid, '0000000000', @tipo, @nota, SYSUTCDATETIME(), SYSUTCDATETIME())`)
+  } catch { /* el diagnóstico no debe tumbar al bot */ }
+}
+
+/** Lo último que pasó, para la página de diagnóstico. */
+export async function ultimos(n = 40) {
+  const pool = await getPool()
+  const r = await pool.request()
+    .input('n', sql.Int, n)
+    .query(`SELECT TOP (@n) id, tipo,
+                   CASE WHEN tipo LIKE 'log:%' THEN NULL ELSE CONCAT('…', RIGHT(telefono, 4)) END AS telefono,
+                   recibido_en, terminado_en, respondido_en, captura_id, nota
+            FROM whatsapp_mensajes ORDER BY id DESC`)
+  return r.recordset
+}
