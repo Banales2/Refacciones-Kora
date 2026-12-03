@@ -97,27 +97,94 @@ function placas(p: string | null): string | null {
   return s.length >= 5 ? s : null
 }
 
+// Letras y números que se confunden al escribir a mano o al leer una foto.
+const CONFUSIONES: Record<string, string> = { S: '5', O: '0', Q: '0', D: '0', I: '1', L: '1', B: '8', Z: '2', G: '6' }
+
 /**
- * ¿Son tickets de la misma carga? Misma fecha y misma gasolinera, y además:
- * despachos seguidos (tanque tras tanque en la misma bomba), o pocos minutos
- * de diferencia sin placas que se contradigan.
+ * ¿Pueden ser las mismas placas? Las del vale van escritas a mano y la S se lee
+ * como 5 (en diciembre de 2026, "95AT9S" del ticket se leyó "95 AT 95" en el
+ * vale y la foto del vale no se juntó con sus tickets). Se igualan las
+ * confusiones típicas y se tolera un carácter distinto.
  */
-function mismaCarga(a: Captura, b: Captura): boolean {
+function placasParecidas(a: string, b: string): boolean {
+  const norm = (x: string) => [...x].map((ch) => CONFUSIONES[ch] ?? ch).join('')
+  const na = norm(a), nb = norm(b)
+  if (na === nb) return true
+  if (na.length !== nb.length) return false
+  let distintas = 0
+  for (let i = 0; i < na.length; i++) if (na[i] !== nb[i]) distintas++
+  return distintas <= 1
+}
+
+/** Minutos entre tickets de la misma carga (tanques de un trailer). */
+const MINUTOS_TANQUES = 90
+/** Horas entre fotos del mismo chofer por WhatsApp que pueden ser una carga. */
+const HORAS_MISMO_CHOFER = 2
+
+/** El mismo chofer por WhatsApp, con fotos cercanas en el tiempo. */
+function mismoChofer(a: Captura, b: Captura): boolean {
+  return a.origen === 'whatsapp' && b.origen === 'whatsapp' && !!a.telefono && a.telefono === b.telefono
+    && Math.abs(new Date(a.creado_en).getTime() - new Date(b.creado_en).getTime()) <= HORAS_MISMO_CHOFER * 3_600_000
+}
+
+function diasEntre(desde: string, hasta: string): number {
+  return Math.round((Date.parse(`${hasta}T00:00:00Z`) - Date.parse(`${desde}T00:00:00Z`)) / 86_400_000)
+}
+
+/**
+ * ¿Dos tickets son tanques de la misma carga? Misma fecha y gasolinera, placas
+ * que no se contradigan, a lo más MINUTOS_TANQUES de diferencia, y además algo
+ * que los ate: el mismo chofer, las mismas placas, o despachos seguidos.
+ *
+ * Los despachos no tienen que ser seguidos: en Vázquez la secuencia es de toda
+ * la estación, y entre el tanque 1 y el 2 de un trailer se meten otras cargas
+ * (8471268 y 8471280, con 6 minutos de diferencia, en noviembre de 2026).
+ */
+function mismosTanques(a: Captura, b: Captura): boolean {
   const la = lecturaEfectiva(a), lb = lecturaEfectiva(b)
   if (!la.fecha || la.fecha !== lb.fecha) return false
   if (la.gasolinera_id == null || la.gasolinera_id !== lb.gasolinera_id) return false
-  const da = Number(normalizarDespacho(la.despacho)), db = Number(normalizarDespacho(lb.despacho))
-  if (da && db) return da !== db && Math.abs(da - db) <= DESPACHOS_SEGUIDOS
-  const ma = minutos(la.hora), mb = minutos(lb.hora)
-  if (ma == null || mb == null || Math.abs(ma - mb) > MINUTOS_MISMA_CARGA) return false
   const pa = placas(la.placas), pb = placas(lb.placas)
-  return !(pa && pb && pa !== pb)
+  if (pa && pb && pa !== pb) return false
+  const ma = minutos(la.hora), mb = minutos(lb.hora)
+  if (ma != null && mb != null && Math.abs(ma - mb) > MINUTOS_TANQUES) return false
+  const da = Number(normalizarDespacho(la.despacho)), db = Number(normalizarDespacho(lb.despacho))
+  return mismoChofer(a, b)
+    || (!!pa && pa === pb)
+    || (!!da && !!db && da !== db && Math.abs(da - db) <= DESPACHOS_SEGUIDOS)
+    || (ma != null && mb != null && Math.abs(ma - mb) <= MINUTOS_MISMA_CARGA && !pa && !pb)
+}
+
+/**
+ * ¿Este ticket es de la carga de esta foto del vale? La foto de solo el vale
+ * no trae fecha de ticket ni gasolinera, así que se ata por quién la mandó o
+ * por la unidad: el mismo chofer por WhatsApp, o la misma unidad reconocida
+ * por las placas. Y nada que se contradiga: placas distintas, o un ticket de
+ * antes del vale o de más de 3 días después.
+ */
+function deEsteVale(ticket: Captura, vale: Captura): boolean {
+  const lt = lecturaEfectiva(ticket), lv = lecturaEfectiva(vale)
+  const pt = placas(lt.placas), pv = placas(lv.vale_placas ?? null)
+  const parecidas = !!pt && !!pv && placasParecidas(pt, pv)
+  if (pt && pv && !parecidas) return false
+  if (lt.fecha && lv.vale_fecha) {
+    const d = diasEntre(lv.vale_fecha, lt.fecha)
+    if (d < 0 || d > 3) return false
+  }
+  const mismaUnidad = lt.vehiculo_id != null && lt.vehiculo_id === lv.vehiculo_id
+  return mismoChofer(ticket, vale) || mismaUnidad || parecidas
+}
+
+/** ¿La foto `o`, que ya trae vale, es de la misma carga que el ticket suelto `c`? */
+function mismaCarga(c: Captura, o: Captura): boolean {
+  return o.lectura.contenido === 'vale' ? deEsteVale(c, o) : mismosTanques(c, o)
 }
 
 /**
  * Junta las fotos de ticket sin número de vale con la foto de su misma carga
- * que sí lo trae. Solo si todas las candidatas apuntan al MISMO vale: si dos
- * cargas distintas se parecen, no se adivina y alguien escribe el número.
+ * que sí lo trae: otro tanque, o la foto del vale mandada aparte. Solo si
+ * todas las candidatas apuntan al MISMO vale: si dos cargas distintas se
+ * parecen, no se adivina y alguien escribe el número.
  */
 export async function juntarTanques(): Promise<void> {
   const pendientes = await capturasRepo.findPendientes()
@@ -128,13 +195,15 @@ export async function juntarTanques(): Promise<void> {
     const hermanas = conVale.filter((o) => mismaCarga(c, o))
     const numeros = new Set(hermanas.map((o) => numeroDeVale(o.vale_numero)))
     if (numeros.size !== 1) continue
-    const h = hermanas[0]
+    // Con la que trae el folio completo o el vale ya ligado, si la hay.
+    const h = hermanas.find((o) => o.vale_id != null) ?? hermanas[0]
     const vales = new Set(hermanas.map((o) => o.vale_id))
     const valeId = vales.size === 1 ? h.vale_id : null
     const lectura = {
       ...c.lectura,
-      avisos: [...c.lectura.avisos,
-        `Se juntó con otra foto de la misma carga (otro tanque) que trae el vale ${h.vale_folio ?? h.vale_numero}.`],
+      avisos: [...c.lectura.avisos, h.lectura.contenido === 'vale'
+        ? `Se juntó con la foto del vale ${h.vale_folio ?? h.vale_numero} (mismo chofer o mismas placas).`
+        : `Se juntó con otra foto de la misma carga (otro tanque) que trae el vale ${h.vale_folio ?? h.vale_numero}.`],
     }
     await capturasRepo.heredarVale(c.id, h.vale_numero!, valeId, lectura)
   }
@@ -181,10 +250,11 @@ export async function juntarTableros(telefono: string): Promise<void> {
     if (!ticket) continue
     usados.add(ticket.id)
     const km = lecturaEfectiva(t).kilometraje!
-    // Las otras fotos de la misma carga (tanques del trailer) llevan el mismo km.
-    const deLaCarga = ticket.vale_numero
-      ? sinKm.filter((k) => numeroDeVale(k.vale_numero) === numeroDeVale(ticket.vale_numero))
-      : [ticket]
+    // Los otros tanques de la misma carga llevan el mismo km: los del mismo
+    // vale, o los que `mismosTanques` reconoce aunque aún no tengan vale.
+    const deLaCarga = sinKm.filter((k) => k.id === ticket.id
+      || (!!ticket.vale_numero && numeroDeVale(k.vale_numero) === numeroDeVale(ticket.vale_numero))
+      || mismosTanques(k, ticket))
     for (const k of deLaCarga) {
       usados.add(k.id)
       await capturasRepo.corregir(k.id, { ...(k.correccion ?? {}), kilometraje: km }, k.vale_numero, false)

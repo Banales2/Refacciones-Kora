@@ -1,0 +1,82 @@
+import * as sql from 'mssql'
+import { getPool } from '../shared/db'
+
+// Mensajes del bot de WhatsApp de choferes (migración 086). Coordinan, en la
+// base y no en memoria, que una tanda de fotos se conteste con un solo mensaje
+// aunque cada foto caiga en una instancia distinta de la API.
+
+/**
+ * Anota un mensaje al llegar. Devuelve su id, o null si ya se había anotado:
+ * Meta reintenta los avisos, y el mismo mensaje no se atiende dos veces.
+ */
+export async function anotarLlegada(mensajeId: string, telefono: string, tipo: string): Promise<number | null> {
+  const pool = await getPool()
+  try {
+    const r = await pool.request()
+      .input('mid',  sql.NVarChar(200), mensajeId)
+      .input('tel',  sql.Char(10), telefono)
+      .input('tipo', sql.NVarChar(20), tipo)
+      .query(`INSERT INTO whatsapp_mensajes (mensaje_id, telefono, tipo)
+              OUTPUT INSERTED.id VALUES (@mid, @tel, @tipo)`)
+    return r.recordset[0].id as number
+  } catch (err) {
+    // 2627: llave única repetida. El mensaje ya llegó antes.
+    if ((err as { number?: number }).number === 2627) return null
+    throw err
+  }
+}
+
+/** Marca el mensaje como procesado, con lo que dejó. */
+export async function anotarFin(id: number, capturaId: number | null, nota: string | null): Promise<void> {
+  const pool = await getPool()
+  await pool.request()
+    .input('id',      sql.Int, id)
+    .input('captura', sql.Int, capturaId)
+    .input('nota',    sql.NVarChar(400), nota?.slice(0, 400) ?? null)
+    .query(`UPDATE whatsapp_mensajes
+            SET terminado_en = SYSUTCDATETIME(), captura_id = @captura, nota = @nota
+            WHERE id = @id`)
+}
+
+/**
+ * Reclama la tanda de fotos de un teléfono para contestarla, si ya está quieta:
+ * ninguna foto suya en proceso, ni terminada hace menos de `quietoMs`. Es un
+ * solo UPDATE: si dos instancias lo intentan a la vez, solo una se lleva las
+ * fotos y la otra no recibe nada. Las que llevan más de 2 minutos en proceso
+ * se dan por perdidas (una instancia que murió) y no detienen a las demás.
+ *
+ * Devuelve lo que dejaron las fotos reclamadas; vacío si no le tocó contestar.
+ */
+export async function reclamarTanda(
+  telefono: string, quietoMs: number,
+): Promise<{ captura_id: number | null; nota: string | null }[]> {
+  const pool = await getPool()
+  const r = await pool.request()
+    .input('tel',    sql.Char(10), telefono)
+    .input('quieto', sql.Int, quietoMs)
+    .query(`
+      UPDATE w SET respondido_en = SYSUTCDATETIME()
+      OUTPUT INSERTED.captura_id, INSERTED.nota
+      FROM whatsapp_mensajes w
+      WHERE w.telefono = @tel AND w.tipo = 'foto' AND w.respondido_en IS NULL
+        AND w.terminado_en IS NOT NULL
+        AND w.recibido_en >= DATEADD(minute, -30, SYSUTCDATETIME())
+        AND NOT EXISTS (
+          SELECT 1 FROM whatsapp_mensajes o
+          WHERE o.telefono = @tel AND o.tipo = 'foto' AND o.respondido_en IS NULL
+            AND o.recibido_en >= DATEADD(minute, -2, SYSUTCDATETIME())
+            AND (o.terminado_en IS NULL
+                 OR o.terminado_en > DATEADD(millisecond, -@quieto, SYSUTCDATETIME())))`)
+  return r.recordset
+}
+
+/** ¿Llegó alguna foto de este teléfono desde `desde`? (avisos "no soportados" de un álbum) */
+export async function llegoFotoDesde(telefono: string, desde: Date): Promise<boolean> {
+  const pool = await getPool()
+  const r = await pool.request()
+    .input('tel',   sql.Char(10), telefono)
+    .input('desde', sql.DateTime2(3), desde)
+    .query(`SELECT TOP 1 1 AS si FROM whatsapp_mensajes
+            WHERE telefono = @tel AND tipo = 'foto' AND recibido_en >= @desde`)
+  return r.recordset.length > 0
+}

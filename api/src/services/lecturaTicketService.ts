@@ -118,6 +118,8 @@ export interface LecturaTicket {
   vale_folio:    string | null
   vale_fecha:    string | null
   vale_chofer:   string | null
+  /** Placas escritas a mano en el vale: juntan la foto del vale con sus tickets. */
+  vale_placas:   string | null
   vale_sucursal: string | null
   /** Lo del vale encontrado en el catálogo; null si no hubo uno solo. */
   conductor_id:  number | null
@@ -323,6 +325,7 @@ async function depurar(crudo: z.infer<typeof LecturaModelo>, catalogo: Catalogo)
     kilometraje: km, placas: l.placas, estacion: l.estacion, permiso_cre: l.permiso_cre,
     gasolinera_id: gasolineraId,
     vale_folio: valeFolio, vale_fecha: valeFecha, vale_chofer: l.vale_chofer, vale_sucursal: l.vale_sucursal,
+    vale_placas: l.vale_placas,
     conductor_id: await catalogo.conductor(l.vale_chofer),
     vehiculo_id: vehiculo?.id ?? null,
     vehiculo_label: vehiculo?.label ?? null,

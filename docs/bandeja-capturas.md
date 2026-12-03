@@ -52,9 +52,19 @@ fotos separadas, y casi siempre solo una trae el vale.
 - Las capturas del mismo vale se juntan en una tarjeta ("3 tickets") y se
   aprueban como **una** recarga, cada ticket en su renglón (máximo 3).
 - **La foto del tanque sin vale se junta sola** con la de su misma carga que sí
-  lo trae (`capturasLigado.juntarTanques`): misma fecha y gasolinera, y además
-  despachos seguidos (a 5 o menos) o, sin despacho, 30 minutos o menos sin
-  placas que se contradigan. Solo si todas las candidatas apuntan al mismo vale;
+  lo trae (`capturasLigado.juntarTanques`):
+  - **Otro tanque** (`mismosTanques`): misma fecha y gasolinera, placas que no
+    se contradigan, 90 min o menos, y además el mismo chofer (WhatsApp), las
+    mismas placas o despachos seguidos. Los despachos NO tienen que ser
+    seguidos: en Vázquez la secuencia es de toda la estación (8471268 y 8471280
+    fueron dos tanques del mismo trailer).
+  - **La foto del vale mandada aparte** (`deEsteVale`): no trae fecha de ticket
+    ni gasolinera, así que se ata por el mismo chofer (WhatsApp, 2 h) o la
+    misma unidad por placas, con el ticket entre el día del vale y 3 días
+    después. Las placas escritas a mano se comparan tolerando S/5, O/0, I/1,
+    B/8, Z/2, G/6 y un carácter distinto ("95 AT 95" en el vale = "95AT9S" en
+    el ticket).
+  - El km del tablero va a **todos** los tanques de la carga. Solo si todas las candidatas apuntan al mismo vale;
   si no, se queda esperando y alguien escribe el número con el lápiz. Corre al
   subir cada foto y al corregir un número de vale, así que da igual cuál llegue
   primero.

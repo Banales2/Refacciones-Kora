@@ -247,7 +247,14 @@ function RevisarModal({ capturas, onClose }: { capturas: Captura[]; onClose: () 
   const aprobar = useAprobarCapturas()
   // Calculadas una vez: el formulario las aplica al abrirse y no deben cambiar
   // mientras se revisa.
-  const lecturas = useMemo(() => capturas.map(lecturaEfectiva), [capturas])
+  // Los tickets primero: el formulario toma el primer km que encuentra, y el
+  // del ticket (o el que le puso el tablero) vale más que el escrito a mano en
+  // el vale.
+  const lecturas = useMemo(() => {
+    const ls = capturas.map(lecturaEfectiva)
+    const esTicket = (l: (typeof ls)[number]) => l.litros != null || l.importe != null
+    return [...ls.filter(esTicket), ...ls.filter((l) => !esTicket(l))]
+  }, [capturas])
   const notas = capturas.flatMap((c) => c.correccion?.nota ? [c.correccion.nota] : [])
   const alertas = capturas.flatMap((c) => c.alertas)
 

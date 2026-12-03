@@ -15,12 +15,21 @@ chofer ─► WhatsApp ─► Meta ─► POST /api/whatsapp/webhook
 
 ## Una respuesta por tanda
 
-El chofer manda ticket, vale y tablero juntos (un álbum) o seguidos. Las fotos
-de un chofer se juntan en una **tanda**: cada una se procesa en cuanto llega,
-pero la respuesta espera a que pasen 3 segundos sin fotos nuevas ni en proceso,
-y sale **un solo mensaje** con todo: un renglón por ticket, el km, el vale y, en
-un renglón, lo que falta.
+El chofer manda el vale, los tickets de cada tanque y el tablero en fotos
+seguidas (o en un álbum). Cada foto llega en su propia llamada al webhook y
+Azure las reparte entre instancias, así que **la tanda se coordina en la base**
+(`whatsapp_mensajes`, migración **086**):
 
+- Cada foto se anota al llegar y al terminar de leerse.
+- Al terminar, espera 2.5 s y trata de **reclamar la tanda** con un UPDATE
+  atómico, que solo prospera si ya no hay fotos de ese chofer en proceso ni
+  recién terminadas. La que termina última contesta **un solo mensaje** con la
+  carga completa: un renglón por ticket, el km, el vale y lo que falta.
+- La misma tabla ataja los reintentos de Meta (id de mensaje único), aunque
+  caigan en otra instancia, y decide si un aviso "no soportado" era el de un
+  álbum (llegó una foto en esos segundos) o una foto que de verdad no pasó.
+- Prueba con 4 fotos reales (vale, 2 tanques, tablero), un segundo entre cada
+  una y cada una en una instancia distinta: 1 mensaje, ~12 s desde la primera.
 - **El km aparte vive en la base, no en memoria.** La foto del tablero (y el km
   escrito antes del ticket) se guarda como captura de tablero y se junta con su
   ticket en `capturasLigado.juntarTableros`: el ticket de ese chofer más

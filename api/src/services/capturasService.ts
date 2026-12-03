@@ -90,7 +90,7 @@ export async function crearKmSuelto(telefono: string, conductorId: number | null
   const lectura: LecturaTicket = {
     contenido: 'tablero', tickets_en_foto: 0, fecha: null, hora: null, litros: null, importe: null,
     producto: null, despacho: null, kilometraje: km, placas: null, estacion: null, permiso_cre: null,
-    gasolinera_id: null, vale_folio: null, vale_fecha: null, vale_chofer: null, vale_sucursal: null,
+    gasolinera_id: null, vale_folio: null, vale_fecha: null, vale_chofer: null, vale_sucursal: null, vale_placas: null,
     conductor_id: null, vehiculo_id: null, vehiculo_label: null, sucursal_id: null,
     avisos: ['Km que el chofer escribió por WhatsApp (sin foto del tablero).'],
   }
