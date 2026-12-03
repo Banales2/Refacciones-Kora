@@ -128,6 +128,12 @@ export interface LecturaTicket {
   sucursal_id:   number | null
   /** Lo que conviene revisar contra el papel antes de guardar. */
   avisos:        string[]
+  /**
+   * Solo en una captura de tablero: la captura del ticket al que se le puso su
+   * km. La foto del tablero viaja con ese ticket (`capturasLigado`), para que
+   * al revisar se vea junto a él como evidencia del km.
+   */
+  junto_a?:      number
 }
 
 /**

@@ -264,6 +264,8 @@ export interface LecturaTicket {
   vehiculo_label: string | null
   sucursal_id:   number | null
   avisos:        string[]
+  /** En una captura de tablero: la del ticket al que se le puso su km. */
+  junto_a?:      number
 }
 
 /**

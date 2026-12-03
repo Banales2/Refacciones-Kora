@@ -408,7 +408,9 @@ export default function CapturasPendientes() {
                       <Group gap="xs">
                         <Text fw={600}>
                           {c.lectura.contenido === 'tablero'
-                            ? 'Km del tablero: esperando su ticket'
+                            ? (c.lectura.junto_a != null
+                                ? 'Km del tablero: va con su ticket en cuanto tenga vale'
+                                : 'Km del tablero: esperando su ticket')
                             : c.vale_numero ? `Vale ${c.vale_numero}` : 'Sin número de vale'}
                         </Text>
                         {tarde && <Badge color="red" variant="light">{c.dias} días sin registrarse el vale</Badge>}

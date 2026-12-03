@@ -207,6 +207,7 @@ export async function juntarTanques(): Promise<void> {
     }
     await capturasRepo.heredarVale(c.id, h.vale_numero!, valeId, lectura)
   }
+  await arrastrarTableros()
 }
 
 // ── El tablero con su ticket ────────────────────────────────────────────────
@@ -237,7 +238,8 @@ export async function juntarTableros(telefono: string): Promise<void> {
   const mias = (await capturasRepo.findPendientes())
     .filter((c) => c.origen === 'whatsapp' && c.telefono === telefono)
   const tableros = mias.filter((c) => c.lectura.contenido === 'tablero'
-    && lecturaEfectiva(c).kilometraje != null && c.vale_id == null && !c.vale_numero)
+    && lecturaEfectiva(c).kilometraje != null && c.vale_id == null && !c.vale_numero
+    && c.lectura.junto_a == null)
   const sinKm = mias.filter((c) => {
     const l = lecturaEfectiva(c)
     return (l.litros != null || l.importe != null) && l.kilometraje == null
@@ -259,13 +261,43 @@ export async function juntarTableros(telefono: string): Promise<void> {
       usados.add(k.id)
       await capturasRepo.corregir(k.id, { ...(k.correccion ?? {}), kilometraje: km }, k.vale_numero, false)
     }
-    if (ticket.vale_numero) {
-      await capturasRepo.heredarVale(t.id, ticket.vale_numero, ticket.vale_id, {
-        ...t.lectura,
-        avisos: [...t.lectura.avisos, `Km ${km.toLocaleString('es-MX')} puesto al ticket de esta carga.`],
-      })
-    } else {
-      await capturasRepo.descartar(t.id, `Km ${km} puesto a la captura ${ticket.id}`, `whatsapp:${telefono}`)
+    // La foto del tablero se queda con su ticket: entra a su grupo ya, o en
+    // cuanto el ticket tenga vale (`arrastrarTableros`).
+    await atarTablero(t, ticket, `Km ${km.toLocaleString('es-MX')} puesto al ticket de esta carga.`)
+  }
+  await arrastrarTableros()
+}
+
+/**
+ * Ata un tablero a su ticket: si el ticket ya tiene vale, entra al grupo de
+ * ese vale; si no, se anota a qué ticket pertenece y entra en cuanto lo tenga.
+ * Así la foto del km se ve junto a los tickets al revisar, como evidencia.
+ */
+export async function atarTablero(tablero: Captura, ticket: Captura, aviso: string): Promise<void> {
+  const lectura = { ...tablero.lectura, junto_a: ticket.id, avisos: [...tablero.lectura.avisos, aviso] }
+  if (ticket.vale_numero) {
+    await capturasRepo.heredarVale(tablero.id, ticket.vale_numero, ticket.vale_id, lectura)
+  } else {
+    await capturasRepo.actualizarLectura(tablero.id, lectura)
+  }
+}
+
+/**
+ * Los tableros atados a un ticket que todavía no tenía vale: si su ticket ya
+ * lo tiene, entran a su grupo. Si el ticket se resolvió sin ellos (aprobado o
+ * descartado aparte), ya no tienen a dónde ir y se descartan.
+ */
+export async function arrastrarTableros(): Promise<void> {
+  const pendientes = await capturasRepo.findPendientes()
+  const porId = new Map(pendientes.map((c) => [c.id, c]))
+  for (const t of pendientes) {
+    const dueno = t.lectura.junto_a
+    if (t.lectura.contenido !== 'tablero' || dueno == null || t.vale_numero) continue
+    const ticket = porId.get(dueno)
+    if (!ticket) {
+      await capturasRepo.descartar(t.id, `Su ticket (captura ${dueno}) ya se resolvió`, 'sistema')
+    } else if (ticket.vale_numero) {
+      await capturasRepo.heredarVale(t.id, ticket.vale_numero, ticket.vale_id, t.lectura)
     }
   }
 }

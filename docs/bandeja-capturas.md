@@ -64,7 +64,12 @@ fotos separadas, y casi siempre solo una trae el vale.
     después. Las placas escritas a mano se comparan tolerando S/5, O/0, I/1,
     B/8, Z/2, G/6 y un carácter distinto ("95 AT 95" en el vale = "95AT9S" en
     el ticket).
-  - El km del tablero va a **todos** los tanques de la carga. Solo si todas las candidatas apuntan al mismo vale;
+  - El km del tablero va a **todos** los tanques de la carga.
+  - **La foto del tablero se queda con sus tickets** como evidencia del km. Si
+    el ticket ya tiene vale, entra a su grupo; si no, se ata al ticket
+    (`lectura.junto_a`) y entra en cuanto el ticket tenga vale
+    (`capturasLigado.arrastrarTableros`). Si su ticket se resuelve sin ella,
+    se descarta. Solo si todas las candidatas apuntan al mismo vale;
   si no, se queda esperando y alguien escribe el número con el lápiz. Corre al
   subir cada foto y al corregir un número de vale, así que da igual cuál llegue
   primero.

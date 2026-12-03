@@ -5,6 +5,7 @@ import * as capturasService from './capturasService'
 import * as capturasRepo from '../repositories/capturasRepo'
 import * as whatsappRepo from '../repositories/whatsappRepo'
 import { numeroDeVale } from '../shared/vales'
+import { atarTablero } from './capturasLigado'
 import type { Captura, CorreccionCaptura } from '../repositories/capturasRepo'
 import * as conductoresService from './conductoresService'
 import { anthropic, modelo, MEDIA_TYPES, type MediaType } from './lecturaTicketService'
@@ -368,17 +369,13 @@ async function cerrarTablerosDeTanda(tel: string, ids: number[], notas: string[]
   if (!ticket) return
   const kmTicket = lecturaEfectiva(ticket).kilometraje
   for (const t of capturas) {
-    if (t.estado !== 'pendiente' || t.lectura.contenido !== 'tablero' || t.vale_numero) continue
+    if (t.estado !== 'pendiente' || t.lectura.contenido !== 'tablero' || t.vale_numero || t.lectura.junto_a != null) continue
     const kmTablero = lecturaEfectiva(t).kilometraje
     if (kmTicket != null && kmTablero != null && Math.round(kmTicket) !== Math.round(kmTablero)) {
       notas.push(`El ticket dice km ${n(kmTicket)} y el tablero ${n(kmTablero)}; dejé el del ticket. `
         + `Si es el del tablero, contéstame "km ${kmTablero}".`)
     }
-    if (ticket.vale_numero) {
-      await capturasRepo.heredarVale(t.id, ticket.vale_numero, ticket.vale_id, t.lectura)
-    } else {
-      await capturasRepo.descartar(t.id, `Tablero de la misma carga que la captura ${ticket.id}`, `whatsapp:${tel}`)
-    }
+    await atarTablero(t, ticket, 'Tablero de la misma carga que este ticket.')
   }
 }
 
@@ -454,9 +451,14 @@ async function resumenDeTanda(tel: string, ids: number[], notas: string[]): Prom
     if (km != null) lineas.push(`Km: ${nKm(km)}${kmTicket == null ? ' (escrito en el vale)' : ''}`)
     // Un tablero sin ticket todavía: su km espera al ticket.
     const kmSuelto = tanda.find((c) => c.lectura.contenido === 'tablero' && c.estado === 'pendiente'
-      && !c.vale_numero)
+      && !c.vale_numero && c.lectura.junto_a == null)
     if (!tickets.length && kmSuelto) {
       lineas.push(`Km ${nKm(lecturaEfectiva(kmSuelto).kilometraje!)} anotado: se lo pongo al ticket que me mandes.`)
+    }
+    // Un tablero que ya se le puso a un ticket de antes (que aún no tiene vale).
+    const kmAtado = tanda.find((c) => c.lectura.contenido === 'tablero' && c.lectura.junto_a != null)
+    if (!tickets.length && kmAtado) {
+      lineas.push(`Km ${nKm(lecturaEfectiva(kmAtado).kilometraje!)} puesto a tu ticket anterior.`)
     }
 
     const conVale = carga.find((c) => c.vale_folio) ?? carga.find((c) => c.vale_numero)
@@ -468,11 +470,11 @@ async function resumenDeTanda(tel: string, ids: number[], notas: string[]): Prom
 
     const falta: string[] = []
     if (!tickets.length) {
-      if (!kmSuelto) falta.push('la foto del ticket de la bomba')
+      if (!kmSuelto && !kmAtado) falta.push('la foto del ticket de la bomba')
     } else if (km == null) {
       falta.push('el km ("km 205830" o foto del tablero)')
     }
-    if (!conVale && (tickets.length || !kmSuelto)) falta.push('el vale ("vale 0020")')
+    if (!conVale && (tickets.length || (!kmSuelto && !kmAtado))) falta.push('el vale ("vale 0020")')
     if (falta.length) lineas.push(`Falta: ${falta.join(' y ')}.`)
   }
   for (const nota of notas) lineas.push(nota)

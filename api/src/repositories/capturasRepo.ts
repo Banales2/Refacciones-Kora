@@ -356,3 +356,12 @@ export async function findUltimaDeTelefono(telefono: string, horas = 48): Promis
             ORDER BY cr.creado_en DESC, cr.id DESC`)
   return r.recordset[0] ? aCaptura(r.recordset[0]) : null
 }
+
+/** Reemplaza la lectura de una captura pendiente (la liga de un tablero con su ticket). */
+export async function actualizarLectura(id: number, lectura: LecturaTicket): Promise<void> {
+  const pool = await getPool()
+  await pool.request()
+    .input('id',      sql.Int, id)
+    .input('lectura', sql.NVarChar(sql.MAX), JSON.stringify(lectura))
+    .query(`UPDATE capturas_recarga SET lectura = @lectura WHERE id = @id AND estado = 'pendiente'`)
+}
