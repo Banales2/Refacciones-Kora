@@ -59,13 +59,21 @@ fotos separadas, y casi siempre solo una trae el vale.
     seguidos: en Vázquez la secuencia es de toda la estación (8471268 y 8471280
     fueron dos tanques del mismo trailer).
   - **La foto del vale mandada aparte** (`deEsteVale`): no trae fecha de ticket
-    ni gasolinera, así que se ata por el mismo chofer (WhatsApp, 2 h) o la
-    misma unidad por placas, con el ticket entre el día del vale y 3 días
-    después. Si es el mismo chofer, la fecha escrita a mano NO veta (se lee
-    mal: "01/12/26" salió como 1 de noviembre): se juntan y el ticket lleva un
-    aviso de que la fecha del vale no cuadra. Las placas escritas a mano se comparan tolerando S/5, O/0, I/1,
-    B/8, Z/2, G/6 y un carácter distinto ("95 AT 95" en el vale = "95AT9S" en
-    el ticket).
+    ni gasolinera, así que se ata por el mismo chofer (WhatsApp, 2 h), el
+    **mismo km** en vale y ticket (±50) o la misma unidad por placas.
+  - **Lo leído no veta cuando hay una prueba fuerte** (mismo chofer o mismo km).
+    Cada carga que se partió en la bandeja fue un dato leído que dijo "no son
+    la misma" mientras todo lo demás coincidía:
+
+    | Caso | Dato que vetó |
+    |---|---|
+    | Vázquez, TN-0109 | Placa del vale escrita a mano leída "95AT95" por "95AT9S" |
+    | Dakota, GT-0006 | Fecha del vale "01/12/26" leída como 1 de noviembre |
+    | Vázquez, TN-0115 | El ticket trae las placas de la **tarjeta de crédito** (PA8165B), no las de la unidad (PD-8791-C); km 75684 igual en ticket, vale y tablero |
+
+    Con prueba fuerte, placas y fecha que no cuadran solo dejan un **aviso**
+    en el ticket. Sin prueba fuerte (fotos sueltas desde la oficina) sí vetan,
+    con placas comparadas tolerando S/5, O/0, I/1, B/8, Z/2, G/6 y un carácter.
   - El km del tablero va a **todos** los tanques de la carga, también al que
     llega después de que el tablero ya se le puso a otro tanque.
   - **La foto del tablero se queda con sus tickets** como evidencia del km. Si

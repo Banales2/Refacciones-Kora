@@ -155,27 +155,49 @@ function mismosTanques(a: Captura, b: Captura): boolean {
     || (ma != null && mb != null && Math.abs(ma - mb) <= MINUTOS_MISMA_CARGA && !pa && !pb)
 }
 
+/** Km que pueden diferir entre el vale (escrito a mano) y el ticket de la misma carga. */
+const KM_TOLERANCIA_VALE = 50
+
+/** El km escrito en el vale y el del ticket son el mismo (a KM_TOLERANCIA_VALE). */
+function mismoKm(ticket: Captura, vale: Captura): boolean {
+  const kt = lecturaEfectiva(ticket).kilometraje, kv = lecturaEfectiva(vale).kilometraje
+  return kt != null && kv != null && Math.abs(kt - kv) <= KM_TOLERANCIA_VALE
+}
+
 /**
  * ¿Este ticket es de la carga de esta foto del vale? La foto de solo el vale
- * no trae fecha de ticket ni gasolinera, así que se ata por quién la mandó o
- * por la unidad: el mismo chofer por WhatsApp, o la misma unidad reconocida
- * por las placas. Y nada que se contradiga: placas distintas, o un ticket de
- * antes del vale o de más de 3 días después.
+ * no trae fecha de ticket ni gasolinera, así que se ata por quién la mandó, por
+ * el km o por la unidad.
  *
- * La fecha del vale va escrita a mano y se lee mal ("01/12/26" se leyó como 1
- * de noviembre, en diciembre de 2026, y el vale no se juntó con sus tickets).
- * Por eso, si es el mismo chofer mandando las fotos juntas, la fecha no veta:
- * se juntan y la bandeja avisa que no cuadra (`fechaNoCuadra`).
+ * LO LEÍDO NO VETA CUANDO HAY UNA PRUEBA FUERTE. Cada vez que una carga se
+ * partió en la bandeja fue porque un dato leído dijo "no son la misma" y todo
+ * lo demás coincidía (diciembre de 2026):
+ *   - la placa escrita a mano en el vale se leyó "95AT95" por "95AT9S";
+ *   - la fecha escrita a mano "01/12/26" se leyó 1 de noviembre;
+ *   - el ticket de Vázquez trae las placas de la TARJETA de crédito
+ *     (PA8165B), no las de la unidad que cargó (PD-8791-C en el vale), con el
+ *     mismo km 75684 en ticket, vale y tablero.
+ * Pruebas fuertes: el mismo chofer mandándolas juntas por WhatsApp, o el mismo
+ * km en el vale y en el ticket. Con una, placas y fechas solo dejan un aviso
+ * (`juntarTanques`). Sin ninguna (fotos sueltas desde la oficina), sí vetan.
  */
 function deEsteVale(ticket: Captura, vale: Captura): boolean {
   const lt = lecturaEfectiva(ticket), lv = lecturaEfectiva(vale)
   const pt = placas(lt.placas), pv = placas(lv.vale_placas ?? null)
   const parecidas = !!pt && !!pv && placasParecidas(pt, pv)
-  if (pt && pv && !parecidas) return false
-  const chofer = mismoChofer(ticket, vale)
-  if (!chofer && fechaNoCuadra(ticket, vale)) return false
+  const fuerte = mismoChofer(ticket, vale) || mismoKm(ticket, vale)
+  if (!fuerte) {
+    if (pt && pv && !parecidas) return false
+    if (fechaNoCuadra(ticket, vale)) return false
+  }
   const mismaUnidad = lt.vehiculo_id != null && lt.vehiculo_id === lv.vehiculo_id
-  return chofer || mismaUnidad || parecidas
+  return fuerte || mismaUnidad || parecidas
+}
+
+/** Las placas del ticket y las del vale no se parecen (para el aviso). */
+function placasNoCuadran(ticket: Captura, vale: Captura): boolean {
+  const pt = placas(lecturaEfectiva(ticket).placas), pv = placas(lecturaEfectiva(vale).vale_placas ?? null)
+  return !!pt && !!pv && !placasParecidas(pt, pv)
 }
 
 /** El ticket es de antes del vale o de más de 3 días después (según la fecha escrita en el vale). */
@@ -214,6 +236,11 @@ export async function juntarTanques(): Promise<void> {
     const avisos = [...c.lectura.avisos, h.lectura.contenido === 'vale'
       ? `Se juntó con la foto del vale ${folio} (mismo chofer o mismas placas).`
       : `Se juntó con otra foto de la misma carga (otro tanque) que trae el vale ${folio}.`]
+    if (h.lectura.contenido === 'vale' && placasNoCuadran(c, h)) {
+      avisos.push(`Las placas del ticket (${lecturaEfectiva(c).placas}) no son las del vale `
+        + `(${h.lectura.vale_placas}). Vázquez y Servigaso imprimen las de la tarjeta de crédito, `
+        + 'no las de la unidad que cargó: revisa la unidad al aprobar.')
+    }
     if (h.lectura.contenido === 'vale' && fechaNoCuadra(c, h)) {
       avisos.push(`La fecha escrita en el vale ${folio} (${h.lectura.vale_fecha}) no cuadra con la del ticket `
         + `(${lecturaEfectiva(c).fecha}): puede ser la fecha mal leída o el vale equivocado. Revísalo.`)
