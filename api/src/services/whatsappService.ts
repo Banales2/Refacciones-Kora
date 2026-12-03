@@ -379,8 +379,14 @@ async function cerrarTablerosDeTanda(tel: string, ids: number[], notas: string[]
     if (t.estado !== 'pendiente' || t.lectura.contenido !== 'tablero' || t.vale_numero || t.lectura.junto_a != null) continue
     const kmTablero = lecturaEfectiva(t).kilometraje
     if (kmTicket != null && kmTablero != null && Math.round(kmTicket) !== Math.round(kmTablero)) {
-      notas.push(`El ticket dice km ${n(kmTicket)} y el tablero ${n(kmTablero)}; dejé el del ticket. `
-        + `Si es el del tablero, contéstame "km ${kmTablero}".`)
+      // Diez veces más o menos es un dígito de más o de menos al leer, no
+      // otro km: se dice así para que nadie lo tome por un dato distinto.
+      const razon = Math.max(kmTicket, kmTablero) / Math.min(kmTicket, kmTablero)
+      notas.push(razon > 8 && razon < 12
+        ? `El tablero se leyó con un dígito de ${kmTablero < kmTicket ? 'menos' : 'más'} `
+          + `(${nKm(kmTablero)} contra ${nKm(kmTicket)} del ticket); dejé el del ticket.`
+        : `El ticket dice km ${nKm(kmTicket)} y el tablero ${nKm(kmTablero)}; dejé el del ticket. `
+          + `Si es el del tablero, contéstame "km ${kmTablero}".`)
     }
     await atarTablero(t, ticket, 'Tablero de la misma carga que este ticket.')
   }

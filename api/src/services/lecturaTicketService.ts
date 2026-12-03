@@ -83,7 +83,12 @@ Del ticket de la bomba:
 - estacion: el nombre de la gasolinera, p. ej. "Gasolinera Vazquez", "Servigaso Flogas Las Juntas", "Gasolinera Dakota de Occidente".
 - kilometraje: el del ticket ("Kilometraje: 0000075295" es 75295; "Odometro 205803"). Ignora "Rendimiento" y "Rend". Un kilometraje en 0 o en puros ceros ("0000000000") es que el despachador no lo capturó: cuenta como que el ticket NO lo trae. Si el ticket no lo trae (o no hay ticket) y el vale tiene "KILOMETROS" escrito a mano, usa ese. Si la foto trae ticket o vale, no lo leas del tablero del vehículo que salga atrás.
 
-Foto del tablero: a veces el chofer manda aparte la foto del tablero para dar el kilometraje. Muchas fotos de ticket se toman frente al tablero: si en la foto aparece un ticket de bomba (aunque el tablero se vea atrás y bien), contenido es "ticket" o "ambos", NUNCA "tablero". Solo si la foto es del tablero u odómetro SIN ningún ticket ni vale, contenido es "tablero" y kilometraje es el odómetro TOTAL (el que dice ODO o el número grande con "km"), nunca el parcial (TRIP, TRIP A/B) ni la velocidad. Deja todo lo demás vacío.
+Foto del tablero: a veces el chofer manda aparte la foto del tablero para dar el kilometraje. Muchas fotos de ticket se toman frente al tablero: si en la foto aparece un ticket de bomba (aunque el tablero se vea atrás y bien), contenido es "ticket" o "ambos", NUNCA "tablero". Solo si la foto es del tablero u odómetro SIN ningún ticket ni vale, contenido es "tablero" y kilometraje es el odómetro TOTAL, nunca el parcial (TRIP, TRIP A/B) ni la velocidad. Deja todo lo demás vacío.
+
+Cómo leer el odómetro del tablero:
+- El total es el número con MÁS dígitos. El parcial suele ser corto, con decimal y la palabra "km" (ej. "0.0 km" o "Trip 1,405.4 km"): ese no.
+- Copia TODOS los dígitos del total, uno por uno, tal como se ven. Cuéntalos: en camiones y trailers el total suele tener 6 o 7 dígitos ("1245743" son 7). No quites ninguno.
+- Pon punto decimal solo si el tablero lo muestra ("722,284.7 Km"). Si los dígitos van seguidos sin punto ("1245743"), es un número entero: 1245743, no 124574.3.
 - placas: las impresas en el ticket junto a "Placas". Si lo impreso no parece una placa (solo dígitos, como "00016140"), null.
 
 Del vale (escrito a mano, salvo el folio y la sucursal):
