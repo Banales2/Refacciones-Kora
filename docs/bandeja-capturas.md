@@ -61,10 +61,13 @@ fotos separadas, y casi siempre solo una trae el vale.
   - **La foto del vale mandada aparte** (`deEsteVale`): no trae fecha de ticket
     ni gasolinera, así que se ata por el mismo chofer (WhatsApp, 2 h) o la
     misma unidad por placas, con el ticket entre el día del vale y 3 días
-    después. Las placas escritas a mano se comparan tolerando S/5, O/0, I/1,
+    después. Si es el mismo chofer, la fecha escrita a mano NO veta (se lee
+    mal: "01/12/26" salió como 1 de noviembre): se juntan y el ticket lleva un
+    aviso de que la fecha del vale no cuadra. Las placas escritas a mano se comparan tolerando S/5, O/0, I/1,
     B/8, Z/2, G/6 y un carácter distinto ("95 AT 95" en el vale = "95AT9S" en
     el ticket).
-  - El km del tablero va a **todos** los tanques de la carga.
+  - El km del tablero va a **todos** los tanques de la carga, también al que
+    llega después de que el tablero ya se le puso a otro tanque.
   - **La foto del tablero se queda con sus tickets** como evidencia del km. Si
     el ticket ya tiene vale, entra a su grupo; si no, se ata al ticket
     (`lectura.junto_a`) y entra en cuanto el ticket tenga vale

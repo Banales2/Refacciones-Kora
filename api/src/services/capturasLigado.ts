@@ -161,18 +161,29 @@ function mismosTanques(a: Captura, b: Captura): boolean {
  * por la unidad: el mismo chofer por WhatsApp, o la misma unidad reconocida
  * por las placas. Y nada que se contradiga: placas distintas, o un ticket de
  * antes del vale o de más de 3 días después.
+ *
+ * La fecha del vale va escrita a mano y se lee mal ("01/12/26" se leyó como 1
+ * de noviembre, en diciembre de 2026, y el vale no se juntó con sus tickets).
+ * Por eso, si es el mismo chofer mandando las fotos juntas, la fecha no veta:
+ * se juntan y la bandeja avisa que no cuadra (`fechaNoCuadra`).
  */
 function deEsteVale(ticket: Captura, vale: Captura): boolean {
   const lt = lecturaEfectiva(ticket), lv = lecturaEfectiva(vale)
   const pt = placas(lt.placas), pv = placas(lv.vale_placas ?? null)
   const parecidas = !!pt && !!pv && placasParecidas(pt, pv)
   if (pt && pv && !parecidas) return false
-  if (lt.fecha && lv.vale_fecha) {
-    const d = diasEntre(lv.vale_fecha, lt.fecha)
-    if (d < 0 || d > 3) return false
-  }
+  const chofer = mismoChofer(ticket, vale)
+  if (!chofer && fechaNoCuadra(ticket, vale)) return false
   const mismaUnidad = lt.vehiculo_id != null && lt.vehiculo_id === lv.vehiculo_id
-  return mismoChofer(ticket, vale) || mismaUnidad || parecidas
+  return chofer || mismaUnidad || parecidas
+}
+
+/** El ticket es de antes del vale o de más de 3 días después (según la fecha escrita en el vale). */
+function fechaNoCuadra(ticket: Captura, vale: Captura): boolean {
+  const lt = lecturaEfectiva(ticket), lv = lecturaEfectiva(vale)
+  if (!lt.fecha || !lv.vale_fecha) return false
+  const d = diasEntre(lv.vale_fecha, lt.fecha)
+  return d < 0 || d > 3
 }
 
 /** ¿La foto `o`, que ya trae vale, es de la misma carga que el ticket suelto `c`? */
@@ -199,12 +210,15 @@ export async function juntarTanques(): Promise<void> {
     const h = hermanas.find((o) => o.vale_id != null) ?? hermanas[0]
     const vales = new Set(hermanas.map((o) => o.vale_id))
     const valeId = vales.size === 1 ? h.vale_id : null
-    const lectura = {
-      ...c.lectura,
-      avisos: [...c.lectura.avisos, h.lectura.contenido === 'vale'
-        ? `Se juntó con la foto del vale ${h.vale_folio ?? h.vale_numero} (mismo chofer o mismas placas).`
-        : `Se juntó con otra foto de la misma carga (otro tanque) que trae el vale ${h.vale_folio ?? h.vale_numero}.`],
+    const folio = h.vale_folio ?? h.vale_numero
+    const avisos = [...c.lectura.avisos, h.lectura.contenido === 'vale'
+      ? `Se juntó con la foto del vale ${folio} (mismo chofer o mismas placas).`
+      : `Se juntó con otra foto de la misma carga (otro tanque) que trae el vale ${folio}.`]
+    if (h.lectura.contenido === 'vale' && fechaNoCuadra(c, h)) {
+      avisos.push(`La fecha escrita en el vale ${folio} (${h.lectura.vale_fecha}) no cuadra con la del ticket `
+        + `(${lecturaEfectiva(c).fecha}): puede ser la fecha mal leída o el vale equivocado. Revísalo.`)
     }
+    const lectura = { ...c.lectura, avisos }
     await capturasRepo.heredarVale(c.id, h.vale_numero!, valeId, lectura)
   }
   await arrastrarTableros()
@@ -264,6 +278,24 @@ export async function juntarTableros(telefono: string): Promise<void> {
     // La foto del tablero se queda con su ticket: entra a su grupo ya, o en
     // cuanto el ticket tenga vale (`arrastrarTableros`).
     await atarTablero(t, ticket, `Km ${km.toLocaleString('es-MX')} puesto al ticket de esta carga.`)
+  }
+
+  // Un tanque que llegó DESPUÉS de que el tablero ya se le puso a otro tanque
+  // de la misma carga: hereda ese km. Sin esto, el tablero ya atado no se
+  // vuelve a revisar y el segundo tanque se queda sin km.
+  const atados = mias.filter((c) => c.lectura.contenido === 'tablero' && c.lectura.junto_a != null)
+  for (const k of sinKm) {
+    if (usados.has(k.id)) continue
+    const t = atados.find((a) => {
+      const dueno = mias.find((c) => c.id === a.lectura.junto_a)
+      return dueno && dueno.id !== k.id && (mismosTanques(k, dueno)
+        || (!!dueno.vale_numero && numeroDeVale(dueno.vale_numero) === numeroDeVale(k.vale_numero)))
+    })
+    const km = t ? lecturaEfectiva(t).kilometraje : null
+    if (km != null) {
+      usados.add(k.id)
+      await capturasRepo.corregir(k.id, { ...(k.correccion ?? {}), kilometraje: km }, k.vale_numero, false)
+    }
   }
   await arrastrarTableros()
 }
