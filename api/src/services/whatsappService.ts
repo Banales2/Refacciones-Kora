@@ -588,7 +588,30 @@ async function atenderTexto(tel: string, texto: string): Promise<void> {
  * Revisa la configuración: qué variables faltan, y si el token y el número
  * sirven (pregunta a Meta por el número). No muestra ningún secreto.
  */
-export async function diagnostico() {
+export async function diagnostico(probarEnvio = false) {
+  // Prueba en vivo que la bitácora se pueda escribir, con el error si no.
+  let bitacoraEnBase = 'ok'
+  try {
+    await whatsappRepo.anotarEvento('prueba', 'Prueba de escritura desde el diagnóstico', true)
+  } catch (err) {
+    bitacoraEnBase = `FALLA: ${(err as Error).message}`
+  }
+  // Y, si se pide, un mensaje de verdad al último que le escribió al bot.
+  let envio: unknown = 'no se probó (agrega ?probar_envio=1)'
+  if (probarEnvio) {
+    const tel = await whatsappRepo.ultimoTelefono()
+    if (!tel) {
+      envio = 'nadie le ha escrito al bot todavía'
+    } else {
+      const r = await graphFetch(`${graph()}/${env('WHATSAPP_PHONE_NUMBER_ID')}/messages`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ messaging_product: 'whatsapp', to: `52${tel}`, type: 'text',
+          text: { body: 'Prueba del diagnóstico del bot ✅' } }),
+      })
+      envio = { a: finDe(tel), http: r.status, respuesta_de_meta: await r.json().catch(() => null) }
+    }
+  }
   const variables = Object.fromEntries(
     ['WHATSAPP_TOKEN', 'WHATSAPP_PHONE_NUMBER_ID', 'WHATSAPP_APP_SECRET', 'WHATSAPP_VERIFY_TOKEN',
      'WHATSAPP_GRAPH_VERSION', 'ANTHROPIC_API_KEY']
@@ -606,6 +629,8 @@ export async function diagnostico() {
   return {
     variables,
     version_graph: graph(),
+    bitacora_en_base: bitacoraEnBase,
+    prueba_de_envio: envio,
     numero_del_bot: numero,
     // De la base: lo que pasó en cualquier instancia.
     mensajes: await whatsappRepo.ultimos(40).catch((err) => `No se pudo leer whatsapp_mensajes: ${(err as Error).message}`),

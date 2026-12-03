@@ -58,7 +58,7 @@ app.http('whatsapp-diagnostico', {
   handler: async (req: HttpRequest, ctx: InvocationContext): Promise<HttpResponseInit> => {
     try {
       requireRole(req, 'admin')
-      return { status: 200, jsonBody: await wa.diagnostico() }
+      return { status: 200, jsonBody: await wa.diagnostico(req.query.get('probar_envio') === '1') }
     } catch (err) { return handleError(err, ctx) }
   },
 })

@@ -87,7 +87,7 @@ export async function llegoFotoDesde(telefono: string, desde: Date): Promise<boo
  * atiende una instancia y los mensajes otra. Usa la misma tabla con tipo
  * "log:…" y un id propio. Nunca falla: si no se puede anotar, se pierde el dato.
  */
-export async function anotarEvento(tipo: string, detalle: string): Promise<void> {
+export async function anotarEvento(tipo: string, detalle: string, lanzar = false): Promise<void> {
   try {
     const pool = await getPool()
     await pool.request()
@@ -96,7 +96,19 @@ export async function anotarEvento(tipo: string, detalle: string): Promise<void>
       .input('nota', sql.NVarChar(400), detalle.slice(0, 400))
       .query(`INSERT INTO whatsapp_mensajes (mensaje_id, telefono, tipo, nota, terminado_en, respondido_en)
               VALUES (@mid, '0000000000', @tipo, @nota, SYSUTCDATETIME(), SYSUTCDATETIME())`)
-  } catch { /* el diagnóstico no debe tumbar al bot */ }
+  } catch (err) {
+    // El diagnóstico no debe tumbar al bot; la prueba del diagnóstico sí quiere el error.
+    console.error('[whatsapp] no se pudo anotar el evento', err)
+    if (lanzar) throw err
+  }
+}
+
+/** El último teléfono que le escribió al bot, para la prueba de envío del diagnóstico. */
+export async function ultimoTelefono(): Promise<string | null> {
+  const pool = await getPool()
+  const r = await pool.request()
+    .query(`SELECT TOP 1 telefono FROM whatsapp_mensajes WHERE tipo NOT LIKE 'log:%' ORDER BY id DESC`)
+  return r.recordset[0]?.telefono ?? null
 }
 
 /** Lo último que pasó, para la página de diagnóstico. */
