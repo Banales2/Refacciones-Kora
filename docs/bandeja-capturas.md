@@ -31,6 +31,9 @@ foto ─► se lee (lecturaTicketService) ─► captura pendiente
 - **Al registrar o corregir un vale**, las capturas que lo esperaban se ligan
   solas (`valesGasolinaService.create/update` → `alRegistrarVale`). Si eso
   falla, el alta del vale no falla: las capturas siguen esperando.
+- **"Esperando vale" se agrupa por carga**: una tarjeta por número de vale
+  ("0119" y "TN-0119" juntas; TN-0119 y GT-0119 aparte), con el tablero junto
+  a su ticket. Sin número ni ticket, cada foto va sola.
 - **A los 2 días sin vale se marca en rojo**: alguien cargó con un vale que nadie
   registró.
 - **Las capturas de un mismo vale se aprueban juntas como UNA recarga**: la foto

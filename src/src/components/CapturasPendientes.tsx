@@ -27,6 +27,7 @@ import {
   imagenesDelPortapapeles, puedeLeerPortapapeles, reducirFoto, usePegarImagenes,
 } from '../lib/fotos'
 import { formatMXN, formatLitros } from '../lib/formato'
+import { numeroDeVale } from '../lib/vales'
 
 const ROLES_APRUEBAN = ['admin', 'editor', 'responsable']
 
@@ -311,6 +312,60 @@ function RevisarModal({ capturas, onClose }: { capturas: Captura[]; onClose: () 
   )
 }
 
+// ── Esperando vale, por carga ───────────────────────────────────────────────
+
+const letras = (folio: string) => {
+  const l = folio.toUpperCase().replace(/[^A-Z]/g, '')
+  return l.length >= 2 ? l : ''
+}
+
+/**
+ * Las que esperan vale, juntas por carga: el mismo número de vale ("0119" y
+ * "TN-0119" son el mismo), y el tablero sin número con el ticket al que está
+ * atado. Sin número ni ticket, cada una va sola. Si el número llega con
+ * letras distintas (TN-0119 y GT-0119), son dos vales y van aparte; la que no
+ * trae letras va con el único que sí, si hay solo uno.
+ */
+function agruparEsperando(capturas: Captura[]): Captura[][] {
+  const grupos = new Map<string, Captura[]>()
+  const clave = new Map<number, string>()
+  const meter = (k: string, c: Captura) => {
+    if (!grupos.has(k)) grupos.set(k, [])
+    grupos.get(k)!.push(c)
+    clave.set(c.id, k)
+  }
+  const conNumero = capturas.filter((c) => c.vale_numero && numeroDeVale(c.vale_numero))
+  // Primero las que traen letras: definen los vales posibles de cada número.
+  for (const c of conNumero) {
+    if (letras(c.vale_numero!)) meter(`${numeroDeVale(c.vale_numero!)}|${letras(c.vale_numero!)}`, c)
+  }
+  for (const c of conNumero) {
+    if (letras(c.vale_numero!)) continue
+    const n = numeroDeVale(c.vale_numero!)
+    const conLetras = [...grupos.keys()].filter((k) => k.startsWith(`${n}|`))
+    meter(conLetras.length === 1 ? conLetras[0] : `${n}|`, c)
+  }
+  for (const c of capturas) {
+    if (clave.has(c.id)) continue
+    const k = c.lectura.junto_a != null ? clave.get(c.lectura.junto_a) : undefined
+    meter(k ?? `sola|${c.id}`, c)
+  }
+  return [...grupos.values()].map((g) => g.sort((a, b) => a.id - b.id))
+}
+
+/** El título de una tarjeta de "Esperando vale". */
+function tituloEsperando(grupo: Captura[]): string {
+  const conNumero = grupo.find((c) => c.vale_numero && letras(c.vale_numero)) ?? grupo.find((c) => c.vale_numero)
+  if (conNumero) return `Vale ${conNumero.vale_numero}`
+  const c = grupo[0]
+  if (c.lectura.contenido === 'tablero') {
+    return c.lectura.junto_a != null
+      ? 'Km del tablero: va con su ticket en cuanto tenga vale'
+      : 'Km del tablero: esperando su ticket'
+  }
+  return 'Sin número de vale'
+}
+
 // ── La bandeja ──────────────────────────────────────────────────────────────
 
 export default function CapturasPendientes() {
@@ -327,7 +382,7 @@ export default function CapturasPendientes() {
       if (!porVale.has(c.vale_id)) porVale.set(c.vale_id, [])
       porVale.get(c.vale_id)!.push(c)
     }
-    return { listas: [...porVale.values()], esperando: sinVale }
+    return { listas: [...porVale.values()], esperando: agruparEsperando(sinVale) }
   }, [data])
 
   return (
@@ -400,22 +455,23 @@ export default function CapturasPendientes() {
                 diferencia). Si no se juntaron, o el número se leyó mal, escríbelo con el lápiz.
               </Text>
               {esperando.length === 0 && <Text size="sm" c="dimmed">Ninguna.</Text>}
-              {esperando.map((c) => {
-                const tarde = c.dias >= DIAS_ALERTA_SIN_VALE
+              {esperando.map((grupo) => {
+                const dias = Math.max(...grupo.map((c) => c.dias))
+                const tarde = dias >= DIAS_ALERTA_SIN_VALE
+                const tickets = grupo.filter((c) => {
+                  const l = lecturaEfectiva(c)
+                  return l.litros != null || l.importe != null
+                }).length
                 return (
-                  <Card key={c.id} withBorder padding="sm" style={tarde ? { borderColor: 'var(--mantine-color-red-5)' } : undefined}>
+                  <Card key={grupo[0].id} withBorder padding="sm" style={tarde ? { borderColor: 'var(--mantine-color-red-5)' } : undefined}>
                     <Stack gap="xs">
                       <Group gap="xs">
-                        <Text fw={600}>
-                          {c.lectura.contenido === 'tablero'
-                            ? (c.lectura.junto_a != null
-                                ? 'Km del tablero: va con su ticket en cuanto tenga vale'
-                                : 'Km del tablero: esperando su ticket')
-                            : c.vale_numero ? `Vale ${c.vale_numero}` : 'Sin número de vale'}
-                        </Text>
-                        {tarde && <Badge color="red" variant="light">{c.dias} días sin registrarse el vale</Badge>}
+                        <Text fw={600}>{tituloEsperando(grupo)}</Text>
+                        {grupo.length > 1 && <Badge size="sm" variant="light" color="gray">{grupo.length} fotos</Badge>}
+                        {tickets > 1 && <Badge size="sm" variant="light">{tickets} tickets</Badge>}
+                        {tarde && <Badge color="red" variant="light">{dias} días sin registrarse el vale</Badge>}
                       </Group>
-                      <FilaCaptura c={c} puedeAprobar={puedeAprobar} />
+                      {grupo.map((c) => <FilaCaptura key={c.id} c={c} puedeAprobar={puedeAprobar} />)}
                     </Stack>
                   </Card>
                 )
