@@ -59,7 +59,8 @@ fotos separadas, y casi siempre solo una trae el vale.
     seguidos: en Vázquez la secuencia es de toda la estación (8471268 y 8471280
     fueron dos tanques del mismo trailer).
   - **La foto del vale mandada aparte** (`deEsteVale`): no trae fecha de ticket
-    ni gasolinera, así que se ata por el mismo chofer (WhatsApp, 2 h), el
+    ni gasolinera, así que se ata por el mismo chofer (WhatsApp, fotos con 7 min o menos de diferencia: con 2 h, el ticket de una
+    carga nueva se juntaba con el vale de la anterior aún pendiente), el
     **mismo km** en vale y ticket (±50) o la misma unidad por placas.
   - **Lo leído no veta cuando hay una prueba fuerte** (mismo chofer o mismo km).
     Cada carga que se partió en la bandeja fue un dato leído que dijo "no son

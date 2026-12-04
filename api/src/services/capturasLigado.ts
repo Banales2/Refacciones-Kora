@@ -118,13 +118,19 @@ function placasParecidas(a: string, b: string): boolean {
 
 /** Minutos entre tickets de la misma carga (tanques de un trailer). */
 const MINUTOS_TANQUES = 90
-/** Horas entre fotos del mismo chofer por WhatsApp que pueden ser una carga. */
-const HORAS_MISMO_CHOFER = 2
+/**
+ * Minutos entre fotos del mismo chofer por WhatsApp que pueden ser una carga.
+ * Corto a propósito: se cuenta por la hora en que LLEGÓ la foto, no por la del
+ * ticket, y con 2 horas el ticket de una carga nueva se juntaba con el vale de
+ * la anterior si esa seguía pendiente en la bandeja. Las fotos de una carga
+ * llegan seguidas; los choferes no suelen mandar varias cargas de golpe.
+ */
+const MINUTOS_MISMO_CHOFER = 7
 
-/** El mismo chofer por WhatsApp, con fotos cercanas en el tiempo. */
+/** El mismo chofer por WhatsApp, con fotos mandadas casi juntas. */
 function mismoChofer(a: Captura, b: Captura): boolean {
   return a.origen === 'whatsapp' && b.origen === 'whatsapp' && !!a.telefono && a.telefono === b.telefono
-    && Math.abs(new Date(a.creado_en).getTime() - new Date(b.creado_en).getTime()) <= HORAS_MISMO_CHOFER * 3_600_000
+    && Math.abs(new Date(a.creado_en).getTime() - new Date(b.creado_en).getTime()) <= MINUTOS_MISMO_CHOFER * 60_000
 }
 
 function diasEntre(desde: string, hasta: string): number {
