@@ -41,8 +41,17 @@ Azure las reparte entre instancias, así que **la tanda se coordina en la base**
 - Un "tablero" con litros o importe leídos es un ticket tomado frente al
   tablero, y se trata como ticket.
 - El aviso "no soportado" que Meta manda junto con un álbum no contesta nada.
-- La tanda vive en memoria de la instancia: si dos fotos caen en instancias
-  distintas, cada una contesta la suya (más mensajes, nada perdido).
+- **La tanda es una carga** (`capturasLigado.juntarTanda`). Al reclamarla, con
+  todas sus fotos ya guardadas, si trae un solo número de vale, sus tickets y
+  tableros lo toman. Que lleguen juntas es la prueba más fuerte: placas o
+  fecha que no cuadran solo dejan aviso. Con dos números (dos cargas seguidas)
+  no se adivina y quedan las reglas de `juntarTanques`.
+- Antes, la foto del vale y su ticket podían quedar partidos en la bandeja: se
+  leen a la vez, y el ticket heredaba el número ("0112") de la foto del vale
+  antes de que esta se ligara, así que se quedaba sin `vale_id` en "Esperando
+  vale" (TN-0112, diciembre de 2026). Ahora, al final de cada junta,
+  `ligarEsperando` vuelve a ligar las que tienen número y no vale, empezando
+  por el vale de sus hermanas (mismo número y mismo chofer).
 - Costo: contestarle a quien escribió primero, dentro de 24 h, no se cobra como
   plantilla (confirmar en los precios vigentes de Meta). Juntar respuestas es
   sobre todo para no llenarle el chat al chofer.
@@ -64,10 +73,8 @@ Azure las reparte entre instancias, así que **la tanda se coordina en la base**
   vale. Si tampoco está, el bot lo pide. El chofer lo manda como **foto del
   tablero** (el lector la reconoce: `contenido = tablero`, odómetro total, nunca
   el TRIP) o como **texto** ("km 205830"):
-  - Si mandó un ticket en las últimas 6 horas, se le pone a ese.
-  - Si no (lo mandó antes que el ticket), se guarda y se le pone al siguiente
-    ticket que mande en 6 horas, si ese ticket no trae km. Vive en memoria: si
-    la API se reinicia en medio, se pierde y el bot lo vuelve a pedir.
+  - Se guarda en la base como captura de tablero y se junta con el ticket de
+    ese chofer sin km más cercano en 2 horas, llegue antes o después.
   - En la oficina, una foto del tablero en la bandeja no se guarda (no es una
     carga): avisa el km para capturarlo al revisar. En el formulario de
     recarga, "Leer foto" con el tablero llena el km.

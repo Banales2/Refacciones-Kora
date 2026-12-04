@@ -218,6 +218,22 @@ export async function corregir(
   return (r.rowsAffected[0] ?? 0) > 0
 }
 
+/**
+ * Solo la corrección, sin tocar el vale. Para los caminos automáticos (el km
+ * del tablero): llevan una copia de la captura que puede ser vieja, y escribir
+ * su `vale_numero` borraría el que otra foto le acaba de heredar.
+ */
+export async function guardarCorreccion(id: number, correccion: CorreccionCaptura): Promise<boolean> {
+  const pool = await getPool()
+  const r = await pool.request()
+    .input('id',         sql.Int, id)
+    .input('correccion', sql.NVarChar(sql.MAX), JSON.stringify(correccion))
+    .query(`
+      UPDATE capturas_recarga SET correccion = @correccion, corregida_en = SYSUTCDATETIME()
+      WHERE id = @id AND estado = 'pendiente'`)
+  return (r.rowsAffected[0] ?? 0) > 0
+}
+
 /** Las marca aprobadas con su recarga, y borra sus fotos. Devuelve cuántas cambió. */
 export async function aprobar(ids: number[], recargaId: number, quien: string): Promise<number> {
   const pool = await getPool()

@@ -300,7 +300,7 @@ export async function juntarTableros(telefono: string): Promise<void> {
       || mismosTanques(k, ticket))
     for (const k of deLaCarga) {
       usados.add(k.id)
-      await capturasRepo.corregir(k.id, { ...(k.correccion ?? {}), kilometraje: km }, k.vale_numero, false)
+      await capturasRepo.guardarCorreccion(k.id, { ...(k.correccion ?? {}), kilometraje: km })
     }
     // La foto del tablero se queda con su ticket: entra a su grupo ya, o en
     // cuanto el ticket tenga vale (`arrastrarTableros`).
@@ -321,7 +321,7 @@ export async function juntarTableros(telefono: string): Promise<void> {
     const km = t ? lecturaEfectiva(t).kilometraje : null
     if (km != null) {
       usados.add(k.id)
-      await capturasRepo.corregir(k.id, { ...(k.correccion ?? {}), kilometraje: km }, k.vale_numero, false)
+      await capturasRepo.guardarCorreccion(k.id, { ...(k.correccion ?? {}), kilometraje: km })
     }
   }
   await arrastrarTableros()
@@ -359,4 +359,85 @@ export async function arrastrarTableros(): Promise<void> {
       await capturasRepo.heredarVale(t.id, ticket.vale_numero, ticket.vale_id, t.lectura)
     }
   }
+  await ligarEsperando()
+}
+
+/**
+ * Las que ya tienen número pero no vale, otra vez contra los vales libres.
+ *
+ * Heredar el número (otro tanque, la foto del vale, el tablero) copia también
+ * el `vale_id` de la otra foto, pero las fotos de una tanda se leen a la vez:
+ * si la del vale se guardó y aún no se ligaba, el ticket hereda "0112" sin
+ * vale y nada lo volvía a buscar. En la bandeja quedaba partido: el vale solo
+ * en "Listas para revisar" y su ticket en "Esperando vale" (diciembre de 2026,
+ * TN-0112).
+ */
+export async function ligarEsperando(): Promise<void> {
+  const esperando = await capturasRepo.findEsperandoVale()
+  if (!esperando.length) return
+  const pendientes = await capturasRepo.findPendientes()
+  const libres = await valesLibres()
+  for (const c of esperando) {
+    // Primero el vale de sus hermanas: mismo número y mismo chofer, ya
+    // ligadas. Así "0112" sin letras no se queda esperando si otra sucursal
+    // también tiene un vale 0112.
+    const hermanas = new Set(pendientes
+      .filter((o) => o.vale_id != null && o.id !== c.id && mismoChofer(c, o)
+        && numeroDeVale(o.vale_numero) === numeroDeVale(c.vale_numero))
+      .map((o) => o.vale_id!))
+    const vale = hermanas.size === 1 ? libres.find((v) => v.id === [...hermanas][0]) : undefined
+    if (vale && corresponde(c, vale)) await capturasRepo.ligarVale(c.id, vale.id)
+    else await ligarCaptura(c, libres)
+  }
+}
+
+// ── La tanda de WhatsApp ────────────────────────────────────────────────────
+
+/**
+ * Las fotos que el chofer mandó juntas (una tanda del bot) son la misma
+ * carga: es la prueba más fuerte que hay, más que cualquier dato leído. Si la
+ * tanda trae UN solo número de vale, sus tickets y tableros sin número lo
+ * toman. Placas o fecha que no cuadren solo dejan aviso, como con el mismo
+ * chofer en `deEsteVale`.
+ *
+ * Corre cuando la tanda ya se reclamó: todas sus fotos están guardadas, así
+ * que no depende del orden en que terminó de leerse cada una. Con dos números
+ * en la tanda (dos cargas mandadas seguidas) no se adivina: quedan las reglas
+ * de `juntarTanques`.
+ */
+export async function juntarTanda(ids: number[]): Promise<void> {
+  const tanda = (await capturasRepo.findByIds(ids)).filter((c) => c.estado === 'pendiente')
+  const conNumero = tanda.filter((c) => numeroDeVale(c.vale_numero))
+  const numeros = new Set(conNumero.map((c) => numeroDeVale(c.vale_numero)))
+  if (numeros.size === 1) {
+    // La foto del vale manda: su folio trae las letras.
+    const h = conNumero.find((c) => c.vale_id != null)
+      ?? conNumero.find((c) => c.lectura.contenido === 'vale') ?? conNumero[0]
+    const vales = new Set(conNumero.map((c) => c.vale_id).filter((v) => v != null))
+    const valeId = vales.size === 1 ? [...vales][0] : null
+    const folio = h.vale_folio ?? h.vale_numero
+    const enTanda = new Set(tanda.map((c) => c.id))
+    for (const c of tanda) {
+      if (c.vale_numero || c.vale_id != null) continue
+      const l = lecturaEfectiva(c)
+      const esTicket = l.litros != null || l.importe != null
+      // Un tablero atado a un ticket de OTRA tanda va con ese ticket.
+      const esTablero = c.lectura.contenido === 'tablero'
+        && (c.lectura.junto_a == null || enTanda.has(c.lectura.junto_a))
+      if (!esTicket && !esTablero) continue
+      const avisos = [...c.lectura.avisos, `Llegó por WhatsApp en la misma tanda que el vale ${folio}.`]
+      if (esTicket && h.lectura.contenido === 'vale') {
+        if (placasNoCuadran(c, h)) {
+          avisos.push(`Las placas del ticket (${l.placas}) no son las del vale (${h.lectura.vale_placas}): `
+            + 'puede ser la placa mal leída o la de la tarjeta de crédito. Revisa la unidad al aprobar.')
+        }
+        if (fechaNoCuadra(c, h)) {
+          avisos.push(`La fecha escrita en el vale (${h.lectura.vale_fecha}) no cuadra con la del ticket `
+            + `(${l.fecha}): puede ser la fecha mal leída o el vale equivocado. Revísalo.`)
+        }
+      }
+      await capturasRepo.heredarVale(c.id, h.vale_numero!, valeId, { ...c.lectura, avisos })
+    }
+  }
+  await arrastrarTableros()
 }

@@ -5,7 +5,7 @@ import * as capturasService from './capturasService'
 import * as capturasRepo from '../repositories/capturasRepo'
 import * as whatsappRepo from '../repositories/whatsappRepo'
 import { numeroDeVale } from '../shared/vales'
-import { atarTablero } from './capturasLigado'
+import { atarTablero, juntarTanda } from './capturasLigado'
 import type { Captura, CorreccionCaptura } from '../repositories/capturasRepo'
 import * as conductoresService from './conductoresService'
 import { anthropic, modelo, MEDIA_TYPES, type MediaType } from './lecturaTicketService'
@@ -357,7 +357,18 @@ async function atenderFoto(tel: string, conductorId: number, mediaId: string, id
   anotar('tanda', `Foto de ${finDe(tel)} (mensaje ${idMensaje}): contesta por ${tanda.length} foto(s)`)
   const capturas = tanda.map((t) => t.captura_id).filter((id): id is number => id != null)
   const notas = tanda.map((t) => t.nota).filter((x): x is string => !!x)
-  await cerrarTablerosDeTanda(tel, capturas, notas)
+  try {
+    // Las fotos de la tanda son una carga: se juntan aquí, con todas ya
+    // guardadas, y no al leer cada una (se leen a la vez y se pisaban).
+    // Primero el tablero con su ticket (y la nota si los km no cuadran);
+    // luego el vale a todos, y se vuelven a ligar las que lo esperaban.
+    await cerrarTablerosDeTanda(tel, capturas, notas)
+    await juntarTanda(capturas)
+  } catch (err) {
+    // Lo que no se juntó lo resuelve la oficina; la respuesta sale igual.
+    console.error('[whatsapp] juntar tanda', err)
+    anotar('error', `Juntar tanda de ${finDe(tel)}: ${(err as Error)?.message ?? err}`)
+  }
   await enviarTexto(tel, await resumenDeTanda(tel, capturas, notas))
 }
 
