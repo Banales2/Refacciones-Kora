@@ -42,8 +42,10 @@ Azure las reparte entre instancias, así que **la tanda se coordina en la base**
   tablero, y se trata como ticket.
 - El aviso "no soportado" que Meta manda junto con un álbum no contesta nada.
 - **La tanda es una carga** (`capturasLigado.juntarTanda`). Al reclamarla, con
-  todas sus fotos ya guardadas, si trae un solo número de vale, sus tickets y
-  tableros lo toman. Que lleguen juntas es la prueba más fuerte: placas o
+  todas sus fotos ya guardadas, si trae un solo número de vale, sus tickets,
+  tableros y otras fotos del vale donde el folio no se ve lo toman (antes esa
+  foto se quedaba sola como "Sin número de vale" aunque la recarga se
+  registrara bien). Que lleguen juntas es la prueba más fuerte: placas o
   fecha que no cuadran solo dejan aviso. Con dos números (dos cargas seguidas)
   no se adivina y quedan las reglas de `juntarTanques`.
 - Antes, la foto del vale y su ticket podían quedar partidos en la bandeja: se

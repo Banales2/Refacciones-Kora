@@ -430,8 +430,14 @@ export async function juntarTanda(ids: number[]): Promise<void> {
       // Un tablero atado a un ticket de OTRA tanda va con ese ticket.
       const esTablero = c.lectura.contenido === 'tablero'
         && (c.lectura.junto_a == null || enTanda.has(c.lectura.junto_a))
-      if (!esTicket && !esTablero) continue
-      const avisos = [...c.lectura.avisos, `Llegó por WhatsApp en la misma tanda que el vale ${folio}.`]
+      // Otra foto del vale donde el folio no se ve (tapado, cortado): sin
+      // número se quedaba sola en "Esperando vale" aunque su carga se
+      // registrara bien. Con el grupo, se aprueba junto con su recarga.
+      const esValeSinFolio = c.lectura.contenido === 'vale'
+      if (!esTicket && !esTablero && !esValeSinFolio) continue
+      const avisos = [...c.lectura.avisos, esValeSinFolio
+        ? `Folio no visible en esta foto del vale; llegó por WhatsApp en la misma tanda que el vale ${folio}.`
+        : `Llegó por WhatsApp en la misma tanda que el vale ${folio}.`]
       if (esTicket && h.lectura.contenido === 'vale') {
         if (placasNoCuadran(c, h)) {
           avisos.push(`Las placas del ticket (${l.placas}) no son las del vale (${h.lectura.vale_placas}): `
