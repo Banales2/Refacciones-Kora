@@ -64,7 +64,12 @@ Azure las reparte entre instancias, así que **la tanda se coordina en la base**
   `origen = whatsapp`, el teléfono y el chofer. Contesta litros, importe,
   despacho, fecha, km y vale leídos.
   - La misma foto otra vez: "Esa foto ya la tenía".
-  - No es ticket ni vale: le pide mandarla otra vez, derecha y con luz.
+  - No es ticket, vale ni tablero: le dice **cuál** foto fue y qué se ve
+    ("La segunda foto (una llanta) no parece ticket, vale ni tablero…"), que
+    la reenvíe si sí era una de esas, o que no pasa nada si no venía al caso.
+    Si las demás de la tanda sí entraron, se lo dice. "Cuál" se calcula al
+    contestar, por el orden de llegada (`{foto}` en la nota → "La segunda
+    foto"); lo mismo para una foto repetida o que no se pudo leer.
   - Vale no visible: le pide escribirlo ("vale 0020").
 - **Texto**: se interpreta con el mismo modelo (`TICKET_MODEL`) como corrección
   de **su última foto pendiente de las últimas 48 h**. Se guarda en

@@ -13,6 +13,7 @@ import { lecturaEfectiva } from './capturasAlertas'
 import { telefonoMx } from '../shared/telefono'
 import { ConflictError, ValidationError, AppError } from '../shared/errors'
 import { FotoDeTablero } from './capturasService'
+import { FotoNoUtil } from './lecturaTicketService'
 import { fechaMexico } from '../shared/fechaMexico'
 
 /**
@@ -340,6 +341,18 @@ const SEGUNDOS_ALBUM = 8
 /** Lo que dejó una foto: su captura, o una nota para la respuesta. */
 type ResultadoFoto = { captura?: number; nota?: string }
 
+/**
+ * En las notas, el lugar de "cuál foto". Se sabe hasta contestar, cuando la
+ * tanda está completa: ahí se cambia por "La segunda foto" (o "La foto", si
+ * mandó una sola), para que sepa cuál falló y que las demás están bien.
+ */
+const FOTO = '{foto}'
+const ORDINALES = ['primera', 'segunda', 'tercera', 'cuarta', 'quinta', 'sexta', 'séptima', 'octava', 'novena', 'décima']
+function cualFoto(i: number, total: number): string {
+  if (total === 1) return 'La foto'
+  return ORDINALES[i] ? `La ${ORDINALES[i]} foto` : `La foto ${i + 1}`
+}
+
 async function atenderFoto(tel: string, conductorId: number, mediaId: string, idMensaje: number): Promise<void> {
   let r: ResultadoFoto = {}
   try {
@@ -356,7 +369,10 @@ async function atenderFoto(tel: string, conductorId: number, mediaId: string, id
   }
   anotar('tanda', `Foto de ${finDe(tel)} (mensaje ${idMensaje}): contesta por ${tanda.length} foto(s)`)
   const capturas = tanda.map((t) => t.captura_id).filter((id): id is number => id != null)
-  const notas = tanda.map((t) => t.nota).filter((x): x is string => !!x)
+  const notas = tanda.flatMap((t, i) => t.nota ? [t.nota.replace(FOTO, cualFoto(i, tanda.length))] : [])
+  // Si alguna no entró pero otras sí, que sepa que lo demás llegó bien.
+  const conProblema = tanda.filter((t) => t.captura_id == null && t.nota?.includes(FOTO)).length
+  if (conProblema && capturas.length) notas.push('Las demás fotos sí las recibí bien.')
   try {
     // Las fotos de la tanda son una carga: se juntan aquí, con todas ya
     // guardadas, y no al leer cada una (se leen a la vez y se pisaban).
@@ -407,7 +423,7 @@ async function procesarFoto(tel: string, conductorId: number, mediaId: string): 
   try {
     const { base64, tipo } = await bajarMedio(mediaId)
     if (!(MEDIA_TYPES as readonly string[]).includes(tipo)) {
-      return { nota: 'Un archivo no era una foto que pueda leer: mándalo como imagen.' }
+      return { nota: `${FOTO} no era una imagen que pueda leer: mándala como foto.` }
     }
     // El tablero también es captura: se junta con su ticket en la base.
     const captura = await capturasService.crearDesdeFoto(base64, tipo as MediaType, {
@@ -418,15 +434,24 @@ async function procesarFoto(tel: string, conductorId: number, mediaId: string): 
     if (err instanceof FotoDeTablero) {
       if (err.km == null) {
         preguntoKm.set(tel, Date.now() + MINUTOS_PREGUNTA * 60_000)
-        return { nota: 'El tablero salió movido o con reflejo y no leí el km.' }
+        return { nota: `${FOTO} es del tablero, pero salió movida o con reflejo y no leí el km.` }
       }
       return { nota: await aplicarKmSuelto(tel, err.km) }
     }
-    if (err instanceof ConflictError) return { nota: `Una foto ya la tenía: ${err.message}` }
-    if (err instanceof ValidationError) return { nota: `${err.message} Mándala otra vez, derecha y con buena luz.` }
+    if (err instanceof ConflictError) return { nota: `${FOTO} ya la tenía: ${err.message}` }
+    if (err instanceof FotoNoUtil) {
+      // Puede ser solo una foto que no venía al caso: no se le exige nada.
+      return { nota: `${FOTO}${err.queEs ? ` (${err.queEs})` : ''} no parece ticket, vale ni tablero, `
+        + 'así que no la tomé en cuenta. Si era uno de esos, mándala otra vez derecha y con buena luz; '
+        + 'si no venía al caso, no pasa nada.' }
+    }
+    if (err instanceof ValidationError) {
+      return { nota: `${FOTO} no la pude leer. Mándala otra vez, derecha y con buena luz.` }
+    }
     console.error('[whatsapp] foto', err)
     anotar('error', `Foto de ${finDe(tel)}: ${(err as Error)?.message ?? err}`)
-    return { nota: 'No pude procesar una foto. Inténtalo en unos minutos; si sigue fallando, entrégala en la oficina.' }
+    return {
+      nota: `${FOTO} no la pude procesar. Inténtalo en unos minutos; si sigue fallando, entrégala en la oficina.` }
   }
 }
 

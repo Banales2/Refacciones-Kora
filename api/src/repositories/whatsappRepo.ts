@@ -49,14 +49,14 @@ export async function anotarFin(id: number, capturaId: number | null, nota: stri
  */
 export async function reclamarTanda(
   telefono: string, quietoMs: number,
-): Promise<{ captura_id: number | null; nota: string | null }[]> {
+): Promise<{ captura_id: number | null; nota: string | null; recibido_en: Date }[]> {
   const pool = await getPool()
   const r = await pool.request()
     .input('tel',    sql.Char(10), telefono)
     .input('quieto', sql.Int, quietoMs)
     .query(`
       UPDATE w SET respondido_en = SYSUTCDATETIME()
-      OUTPUT INSERTED.captura_id, INSERTED.nota
+      OUTPUT INSERTED.captura_id, INSERTED.nota, INSERTED.recibido_en
       FROM whatsapp_mensajes w
       WHERE w.telefono = @tel AND w.tipo = 'foto' AND w.respondido_en IS NULL
         AND w.terminado_en IS NOT NULL
@@ -67,7 +67,8 @@ export async function reclamarTanda(
             AND o.recibido_en >= DATEADD(minute, -2, SYSUTCDATETIME())
             AND (o.terminado_en IS NULL
                  OR o.terminado_en > DATEADD(millisecond, -@quieto, SYSUTCDATETIME())))`)
-  return r.recordset
+  // En el orden en que llegaron: "la segunda foto" es la segunda que mandó.
+  return r.recordset.sort((a, b) => new Date(a.recibido_en).getTime() - new Date(b.recibido_en).getTime())
 }
 
 /** ¿Llegó alguna foto de este teléfono desde `desde`? (avisos "no soportados" de un álbum) */

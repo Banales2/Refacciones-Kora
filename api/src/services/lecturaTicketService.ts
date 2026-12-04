@@ -25,6 +25,17 @@ import { KM_MAX } from '../schemas/common'
  * unidad, sucursal y gasolinera solo se proponen si coincide UNO.
  */
 
+/**
+ * La foto no trae ticket, vale ni tablero. `queEs` es lo que se ve ("una
+ * llanta"), para que quien la mandó sepa cuál foto fue; puede ser simplemente
+ * una foto que no venía al caso.
+ */
+export class FotoNoUtil extends ValidationError {
+  constructor(public queEs: string | null) {
+    super(`La foto${queEs ? ` (${queEs})` : ''} no parece un ticket de combustible, un vale de gasolina ni el tablero.`)
+  }
+}
+
 // Lo que se le pide al modelo. Los textos vienen como "" cuando no se ven, y
 // solo los números como null: las salidas estructuradas admiten a lo más 16
 // campos que acepten dos tipos ("string o null"), y con los del vale eran 17
@@ -61,6 +72,9 @@ const LecturaModelo = z.object({
   vale_serie: z.string().describe('"No. SERIE" escrito en el vale'),
   dudas: z.array(z.string())
     .describe('Datos que aparecen pero no se leen con certeza, con una frase corta cada uno'),
+  que_es: z.string()
+    .describe('Solo si contenido es "otro": qué se ve en la foto, en pocas palabras (p. ej. "una llanta", '
+      + '"una captura de pantalla", "una factura"); "" en los demás casos'),
 })
 
 // Ajustadas con fotos reales de noviembre de 2026 (Vázquez, Servigaso,
@@ -99,7 +113,7 @@ Del vale (escrito a mano, salvo el folio y la sucursal):
 
 tickets_en_foto: un trailer carga cada tanque aparte y la bomba imprime un ticket por tanque; a veces salen dos tickets en la misma foto. Cuéntalos. Si hay más de uno, llena los campos del ticket con el que se lea completo y más claro.
 
-contenido: "otro" si la foto no trae ni ticket de combustible, ni vale, ni tablero; entonces deja todo lo demás vacío.`
+contenido: "otro" si la foto no trae ni ticket de combustible, ni vale, ni tablero; entonces deja todo lo demás vacío y en que_es di qué se ve, en pocas palabras y en minúsculas ("una llanta", "una captura de pantalla").`
 
 /** Lo leído, depurado y con lo que se encontró en el catálogo. */
 export interface LecturaTicket {
@@ -224,9 +238,7 @@ export async function leerTicket(
     throw new ValidationError('No se pudo leer la foto. Captúralo a mano.')
   }
   const l = respuesta.parsed_output
-  if (l.contenido === 'otro') {
-    throw new ValidationError('La foto no parece un ticket de combustible, un vale de gasolina ni el tablero.')
-  }
+  if (l.contenido === 'otro') throw new FotoNoUtil(texto(l.que_es))
   return depurar(l, catalogo)
 }
 
