@@ -226,6 +226,7 @@ function mismaCarga(c: Captura, o: Captura): boolean {
  * parecen, no se adivina y alguien escribe el número.
  */
 export async function juntarTanques(): Promise<void> {
+  await fusionarRepetidas()
   const pendientes = await capturasRepo.findPendientes()
   const sueltas = pendientes.filter((c) => c.vale_id == null && !numeroDeVale(c.vale_numero)
     && (c.lectura.litros != null || c.lectura.importe != null))
@@ -255,6 +256,81 @@ export async function juntarTanques(): Promise<void> {
     await capturasRepo.heredarVale(c.id, h.vale_numero!, valeId, lectura)
   }
   await arrastrarTableros()
+}
+
+// ── Dos fotos del mismo ticket ──────────────────────────────────────────────
+//
+// El chofer manda el ticket solo y luego otra vez junto al vale (o lo manda
+// dos veces). Las huellas difieren, así que no se ataja al subirla, y la
+// tarjeta salía con "2 tickets" y la alerta roja de repetida. Con evidencia
+// absoluta (mismo despacho en la misma gasolinera, mismos litros e importe)
+// se deja una sola. Con menos que eso queda la alerta y decide una persona.
+
+const milesimas = (x: number) => Math.round(x * 1000)
+const centavos = (x: number) => Math.round(x * 100)
+
+/** ¿Son, sin duda, el mismo ticket? */
+function mismoTicket(a: Captura, b: Captura): boolean {
+  const la = lecturaEfectiva(a), lb = lecturaEfectiva(b)
+  const d = normalizarDespacho(la.despacho)
+  if (!d || d !== normalizarDespacho(lb.despacho)) return false
+  if (la.gasolinera_id == null || la.gasolinera_id !== lb.gasolinera_id) return false
+  if (la.litros == null || lb.litros == null || milesimas(la.litros) !== milesimas(lb.litros)) return false
+  if (la.importe == null || lb.importe == null || centavos(la.importe) !== centavos(lb.importe)) return false
+  if (la.fecha && lb.fecha && la.fecha !== lb.fecha) return false
+  // Ligadas a vales distintos: algo está mal leído; que lo vea una persona.
+  const va = numeroDeVale(a.vale_numero), vb = numeroDeVale(b.vale_numero)
+  return !va || !vb || va === vb
+}
+
+/**
+ * Deja una sola captura por ticket. Se queda la que trae el vale en la foto
+ * ("ambos": es mejor evidencia) y, si no, la más vieja. El orden no depende de
+ * datos que cambien, así que dos instancias a la vez eligen la misma y nunca
+ * se descartan las dos. A la que queda se le pasa lo que solo traía la otra
+ * (km, vale) y los tableros atados a la otra se mueven a ella.
+ */
+export async function fusionarRepetidas(): Promise<void> {
+  const pendientes = await capturasRepo.findPendientes()
+  const tickets = pendientes
+    .filter((c) => { const l = lecturaEfectiva(c); return l.litros != null && l.importe != null })
+    .sort((a, b) => Number(b.lectura.contenido === 'ambos') - Number(a.lectura.contenido === 'ambos') || a.id - b.id)
+  const fuera = new Set<number>()
+  for (const queda of tickets) {
+    if (fuera.has(queda.id)) continue
+    for (const otra of tickets) {
+      if (otra === queda || fuera.has(otra.id) || !mismoTicket(queda, otra)) continue
+      fuera.add(otra.id)
+      await fusionar(queda.id, otra, pendientes)
+    }
+  }
+}
+
+async function fusionar(quedaId: number, otra: Captura, pendientes: Captura[]): Promise<void> {
+  // El tablero de la otra foto es el km de este mismo ticket. Se mueve ANTES
+  // de descartarla: `arrastrarTableros` descarta los que se quedan sin ticket.
+  for (const t of pendientes) {
+    if (t.lectura.contenido === 'tablero' && t.lectura.junto_a === otra.id) {
+      await capturasRepo.actualizarLectura(t.id, { ...t.lectura, junto_a: quedaId })
+    }
+  }
+  // Solo quien la descarta completa la fusión: si otra instancia ya lo hizo,
+  // no se repiten la corrección ni el aviso.
+  if (!await capturasRepo.descartar(otra.id,
+    `Otra foto del mismo ticket (captura ${quedaId}): mismo despacho, litros e importe`, 'sistema')) return
+  const queda = await capturasRepo.findById(quedaId)
+  if (!queda || queda.estado !== 'pendiente') return
+  const kmOtra = lecturaEfectiva(otra).kilometraje
+  if (lecturaEfectiva(queda).kilometraje == null && kmOtra != null) {
+    await capturasRepo.guardarCorreccion(queda.id, { ...(queda.correccion ?? {}), kilometraje: kmOtra })
+  }
+  const lectura = { ...queda.lectura, avisos: [...queda.lectura.avisos,
+    `Llegó otra foto de este mismo ticket (captura ${otra.id}: mismo despacho, litros e importe); se dejó solo esta.`] }
+  if (!queda.vale_numero && otra.vale_numero) {
+    await capturasRepo.heredarVale(queda.id, otra.vale_numero, otra.vale_id, lectura)
+  } else {
+    await capturasRepo.actualizarLectura(queda.id, lectura)
+  }
 }
 
 // ── El tablero con su ticket ────────────────────────────────────────────────
@@ -412,6 +488,7 @@ export async function ligarEsperando(): Promise<void> {
  * de `juntarTanques`.
  */
 export async function juntarTanda(ids: number[]): Promise<void> {
+  await fusionarRepetidas()
   const tanda = (await capturasRepo.findByIds(ids)).filter((c) => c.estado === 'pendiente')
   const conNumero = tanda.filter((c) => numeroDeVale(c.vale_numero))
   const numeros = new Set(conNumero.map((c) => numeroDeVale(c.vale_numero)))

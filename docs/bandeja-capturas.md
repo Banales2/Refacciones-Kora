@@ -102,6 +102,7 @@ mirar. También salen arriba del formulario al revisar.
 | Caso | Cómo se reconoce | |
 |---|---|---|
 | La misma foto otra vez | Huella SHA-256 de los bytes (migración **084**). Se rechaza al subirla, **antes de leerla**: no se paga la lectura | bloquea |
+| Otra toma del mismo ticket, sin duda | Mismo despacho en la misma gasolinera **y** mismos litros e importe (sin fecha ni vale que se contradigan) | **se junta sola** (`capturasLigado.fusionarRepetidas`): queda la que trae el vale en la foto (si no, la más vieja), hereda el km y el vale que le falten y los tableros atados a la otra; la otra se descarta |
 | Otra toma del mismo ticket en la bandeja | Mismo despacho, o mismos litros + importe + fecha + hora | grave |
 | Ya registrada como recarga | Mismo despacho en la gasolinera; o despacho casi igual con litros/importe que cuadran; o mismos litros + importe + día **en la misma unidad** | grave |
 | Mismos litros e importe ese día, otra unidad | Las cargas de $1,000 se repiten entre unidades | aviso |
