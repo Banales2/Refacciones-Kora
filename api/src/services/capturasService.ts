@@ -1,6 +1,7 @@
 import * as repo from '../repositories/capturasRepo'
 import type { Captura, CorreccionCaptura } from '../repositories/capturasRepo'
 import * as recargasService from './recargasService'
+import * as conductoresRepo from '../repositories/conductoresRepo'
 import { juntarTableros, juntarTanques, ligarCaptura } from './capturasLigado'
 import { calcularAlertas } from './capturasAlertas'
 import { createHash } from 'crypto'
@@ -135,6 +136,9 @@ export async function foto(id: number, alcance: Alcance) {
 export async function corregir(id: number, cambios: CorreccionCaptura, alcance: Alcance): Promise<Captura> {
   const c = await exigir(id, alcance)
   if (c.estado !== 'pendiente') throw new ConflictError('La captura ya se resolvió')
+  if (cambios.conductor_id != null && !await conductoresRepo.findById(cambios.conductor_id)) {
+    throw new ValidationError('El chofer no existe')
+  }
   const correccion: CorreccionCaptura = { ...(c.correccion ?? {}), ...cambios }
   const cambiaVale = cambios.vale_folio !== undefined
     && (cambios.vale_folio ?? null) !== (c.vale_numero ?? null)
@@ -142,6 +146,7 @@ export async function corregir(id: number, cambios: CorreccionCaptura, alcance: 
   if (!await repo.corregir(id, correccion, valeNumero, cambiaVale)) {
     throw new ConflictError('La captura ya se resolvió')
   }
+  if (cambios.conductor_id != null) await repo.cambiarConductor(id, cambios.conductor_id)
   if (cambiaVale) {
     await ligarCaptura((await repo.findById(id))!)
     // Con número, sus otros tanques ya tienen con quién juntarse.

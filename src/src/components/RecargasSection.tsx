@@ -130,7 +130,7 @@ export function recargaAFormulario(r: Recarga): RecargaFormValues {
 
 export function RecargaForm({
   vehiculoId, recargaId, kmVehiculo, combustibleVehiculo, valesUsados, vale, initial, lecturasIniciales,
-  isPending, error, onSubmit, onCancel,
+  conductorInicial, isPending, error, onSubmit, onCancel,
 }: {
   vehiculoId: number
   // Al corregir, la recarga misma: no se compara su kilometraje consigo.
@@ -151,6 +151,8 @@ export function RecargaForm({
   // la foto eligió el vale; en la bandeja, las capturas de un vale): se aplica
   // una vez, al montarse, cada foto en su ticket.
   lecturasIniciales?: LecturaTicket[] | null
+  // El chofer que la oficina corrigió en la bandeja: manda sobre el del vale.
+  conductorInicial?: number | null
   isPending: boolean
   error: string | null
   onSubmit: (payload: RecargaPayload) => void
@@ -189,7 +191,7 @@ export function RecargaForm({
     initialValues: initial ?? {
       gasolinera_id: '',
       // El chofer sale del vale: es a quien se le entregó.
-      conductor_id: vale ? String(vale.conductor_id) : '',
+      conductor_id: conductorInicial ? String(conductorInicial) : vale ? String(vale.conductor_id) : '',
       vale_id:      vale ? String(vale.id) : '',
       fecha: hoy,
       tickets: [TICKET_VACIO], kilometraje: '', producto: '',

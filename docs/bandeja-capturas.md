@@ -136,8 +136,13 @@ borra el dato leído.
 - **El chofer** corregirá por WhatsApp cuando exista el bot (llamará a
   `capturasService.corregir`). Es opcional: si no corrige nada, se aprueba lo
   leído.
-- **La oficina** hoy corrige el número de vale con el lápiz; el resto se
-  corrige en el formulario al aprobar.
+- **La oficina** puede dejar lista la carga mientras espera vale: **"Corregir
+  carga"** en la tarjeta de "Esperando vale" cambia de una vez el número de
+  vale (a todas sus fotos), el chofer, el km y el producto (a sus tickets) y
+  los litros, importe, despacho, fecha y hora de cada ticket. Solo se manda lo
+  que cambió. Al aprobar, el formulario de recarga sale con eso, y el chofer
+  corregido (`correccion.conductor_id`, también en la columna) manda sobre el
+  del vale. El lápiz de cada foto sigue sirviendo para el número de vale.
 - Cambiar el número de vale suelta la captura de su vale y la vuelve a buscar.
 
 ## Permisos

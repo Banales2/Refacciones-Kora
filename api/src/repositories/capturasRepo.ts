@@ -20,6 +20,11 @@ export interface CorreccionCaptura {
   hora?:        string | null
   producto?:    'Diesel' | 'Magna' | 'Premium' | null
   vale_folio?:  string | null
+  /**
+   * El chofer, si la oficina lo cambió. Se guarda aquí (para ver qué cambió)
+   * y en la columna `conductor_id`; al aprobar manda sobre el chofer del vale.
+   */
+  conductor_id?: number | null
   /** Lo que el chofer quiso decir con sus palabras, si lo dijo. */
   nota?:        string | null
 }
@@ -232,6 +237,15 @@ export async function guardarCorreccion(id: number, correccion: CorreccionCaptur
       UPDATE capturas_recarga SET correccion = @correccion, corregida_en = SYSUTCDATETIME()
       WHERE id = @id AND estado = 'pendiente'`)
   return (r.rowsAffected[0] ?? 0) > 0
+}
+
+/** El chofer de una captura pendiente (corrección de la oficina). */
+export async function cambiarConductor(id: number, conductorId: number): Promise<void> {
+  const pool = await getPool()
+  await pool.request()
+    .input('id', sql.Int, id)
+    .input('conductor', sql.Int, conductorId)
+    .query(`UPDATE capturas_recarga SET conductor_id = @conductor WHERE id = @id AND estado = 'pendiente'`)
 }
 
 /** Las marca aprobadas con su recarga, y borra sus fotos. Devuelve cuántas cambió. */

@@ -102,6 +102,7 @@ Foto del tablero: a veces el chofer manda aparte la foto del tablero para dar el
 Cómo leer el odómetro del tablero:
 - El total es el número con MÁS dígitos. El parcial suele ser corto, con decimal y la palabra "km" (ej. "0.0 km" o "Trip 1,405.4 km"): ese no.
 - Copia TODOS los dígitos del total, uno por uno, tal como se ven. Cuéntalos: en camiones y trailers el total suele tener 6 o 7 dígitos ("1245743" son 7). No quites ninguno.
+- Muchos odómetros son de 7 SEGMENTOS (pantalla amarilla o verde, dígitos hechos de barritas), y la foto suele venir girada, oscura o movida. Lee cada dígito por sus segmentos, no por su silueta: el 7 tiene la barra de ARRIBA y la vertical derecha; el 1 es SOLO la vertical derecha, sin barra arriba. Si ves cualquier barra horizontal arriba de una vertical, es 7, no 1. El 6 tiene la barra de arriba y la de en medio con la curva abajo cerrada; el 5 no tiene la vertical inferior izquierda. Revisa así cada dígito antes de responder.
 - Pon punto decimal solo si el tablero lo muestra ("722,284.7 Km"). Si los dígitos van seguidos sin punto ("1245743"), es un número entero: 1245743, no 124574.3.
 - placas: las impresas en el ticket junto a "Placas". Si lo impreso no parece una placa (solo dígitos, como "00016140"), null.
 
@@ -239,7 +240,59 @@ export async function leerTicket(
   }
   const l = respuesta.parsed_output
   if (l.contenido === 'otro') throw new FotoNoUtil(texto(l.que_es))
+  if (l.contenido === 'tablero' && l.litros == null && l.importe == null) {
+    const km = await leerOdometro(imagenBase64, mediaType)
+    if (km !== undefined) l.kilometraje = km
+  }
   return depurar(l, catalogo)
+}
+
+// ── El odómetro, con un modelo más fuerte ───────────────────────────────────
+//
+// Haiku lee bien tickets y vales (texto impreso), pero no los odómetros de 7
+// segmentos en fotos giradas y oscuras: con un tablero que marcaba 287636
+// (diciembre de 2026) leyó 281635 o 281636 en 10 de 10 intentos, también con
+// una guía de segmentos en las instrucciones y pensando más; Sonnet lo leyó
+// bien las 10. Solo la foto del tablero se vuelve a leer, así que el costo
+// extra es poco.
+
+/** El modelo que relee el odómetro. Se cambia sin tocar código con `TABLERO_MODEL`. */
+function modeloTablero(): string {
+  return process.env.TABLERO_MODEL?.trim() || 'claude-sonnet-5-5'
+}
+
+const OdometroModelo = z.object({
+  kilometraje: z.number().nullable().describe('El odómetro TOTAL; null si no se alcanza a leer'),
+})
+
+const INSTRUCCIONES_ODOMETRO = `Lees el odómetro en la foto del tablero de un camión o trailer.
+- El total es el número con MÁS dígitos (suele decir ODO). Nunca el parcial (TRIP, TRIP A/B, con decimal y pocos dígitos) ni la velocidad.
+- Copia TODOS los dígitos, uno por uno. En camiones el total suele tener 6 o 7 dígitos.
+- Muchos son de 7 segmentos y la foto viene girada, oscura o movida: lee cada dígito por sus segmentos. El 7 tiene barra arriba y vertical derecha; el 1 es solo la vertical derecha. El 6 tiene la vertical inferior izquierda; el 5 no.
+- Pon decimal solo si la pantalla lo muestra ("722,284.7"). Dígitos seguidos sin punto son un entero.`
+
+/** El km del tablero según el modelo fuerte; `undefined` si falló (se queda el de la primera lectura). */
+async function leerOdometro(imagenBase64: string, mediaType: MediaType): Promise<number | null | undefined> {
+  try {
+    const r = await anthropic().messages.parse({
+      model: modeloTablero(),
+      max_tokens: 4000,
+      output_config: { effort: 'low', format: zodOutputFormat(OdometroModelo) },
+      system: INSTRUCCIONES_ODOMETRO,
+      messages: [{
+        role: 'user',
+        content: [
+          { type: 'image', source: { type: 'base64', media_type: mediaType, data: imagenBase64 } },
+          { type: 'text', text: '¿Qué marca el odómetro total?' },
+        ],
+      }],
+    })
+    if (r.stop_reason === 'refusal' || !r.parsed_output) return undefined
+    return r.parsed_output.kilometraje
+  } catch (err) {
+    console.error('[leer-ticket] relectura del odómetro', err)
+    return undefined
+  }
 }
 
 /** "" (no se vio) → null; lo demás, sin espacios al borde. */

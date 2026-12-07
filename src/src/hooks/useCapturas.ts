@@ -14,6 +14,8 @@ export interface CorreccionCaptura {
   hora?:        string | null
   producto?:    'Diesel' | 'Magna' | 'Premium' | null
   vale_folio?:  string | null
+  /** El chofer, si la oficina lo cambió: al aprobar manda sobre el del vale. */
+  conductor_id?: number | null
   nota?:        string | null
 }
 
@@ -84,6 +86,7 @@ export function lecturaEfectiva(c: Captura): LecturaTicket {
   if (k.hora        !== undefined) l.hora        = k.hora
   if (k.producto    !== undefined) l.producto    = k.producto
   if (k.vale_folio  !== undefined) l.vale_folio  = k.vale_folio
+  if (k.conductor_id !== undefined) l.conductor_id = k.conductor_id
   return l
 }
 

@@ -80,6 +80,11 @@ Azure las reparte entre instancias, así que **la tanda se coordina en la base**
   vale. Si tampoco está, el bot lo pide. El chofer lo manda como **foto del
   tablero** (el lector la reconoce: `contenido = tablero`, odómetro total, nunca
   el TRIP) o como **texto** ("km 205830"):
+  - El km del tablero lo **relee Sonnet** (`TABLERO_MODEL`, opcional;
+    `claude-sonnet-5-5` por omisión). Haiku confunde los dígitos de 7
+    segmentos en fotos giradas y oscuras: un tablero con 287636 lo leyó
+    281635/281636 en 10 de 10 intentos; Sonnet, bien 10 de 10. Solo se
+    relee la foto del tablero; si la relectura falla, queda la de Haiku.
   - Se guarda en la base como captura de tablero y se junta con el ticket de
     ese chofer sin km más cercano en 2 horas, llegue antes o después.
   - En la oficina, una foto del tablero en la bandeja no se guarda (no es una

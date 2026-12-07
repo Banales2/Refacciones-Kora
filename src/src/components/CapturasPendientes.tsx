@@ -11,9 +11,11 @@
 import { useMemo, useRef, useState } from 'react'
 import {
   Stack, Group, Text, Card, Badge, Button, Alert, Loader, Center, Modal, Image,
-  SimpleGrid, TextInput, ActionIcon, Tooltip, Progress,
+  SimpleGrid, TextInput, ActionIcon, Tooltip, Progress, Select, NumberInput, Divider,
 } from '@mantine/core'
-import { IconCamera, IconClipboard, IconPencil, IconTrash, IconCheck, IconX } from '@tabler/icons-react'
+import {
+  IconCamera, IconClipboard, IconPencil, IconTrash, IconCheck, IconX, IconEdit,
+} from '@tabler/icons-react'
 import {
   useCapturas, useSubirCaptura, useCorregirCaptura, useDescartarCaptura, useAprobarCapturas,
   lecturaEfectiva, urlFotoCaptura, DIAS_ALERTA_SIN_VALE, esRepetida,
@@ -22,6 +24,7 @@ import {
 import { useValesGasolina } from '../hooks/useValesGasolina'
 import { useVehiculo } from '../hooks/useVehiculos'
 import { usePermisos } from '../hooks/usePermisos'
+import { useConductores } from '../hooks/useConductores'
 import { RecargaForm } from './RecargasSection'
 import {
   imagenesDelPortapapeles, puedeLeerPortapapeles, reducirFoto, usePegarImagenes,
@@ -34,7 +37,7 @@ const ROLES_APRUEBAN = ['admin', 'editor', 'responsable']
 // Nombres legibles de lo que se puede corregir, para enseñar qué cambió.
 const CAMPOS: Record<keyof CorreccionCaptura, string> = {
   litros: 'Litros', importe: 'Importe', kilometraje: 'Km', despacho: 'Despacho',
-  fecha: 'Fecha', hora: 'Hora', producto: 'Producto', vale_folio: 'Vale', nota: 'Nota',
+  fecha: 'Fecha', hora: 'Hora', producto: 'Producto', vale_folio: 'Vale', conductor_id: 'Chofer', nota: 'Nota',
 }
 
 function texto(v: unknown): string {
@@ -43,14 +46,21 @@ function texto(v: unknown): string {
 }
 
 /** Lo que cambió respecto a lo leído: "Km: 205803 → 205830". */
-function cambios(c: Captura): string[] {
+function cambios(c: Captura, chofer: (id: number | null | undefined) => string): string[] {
   const k = c.correccion
   if (!k) return []
   return (Object.keys(k) as (keyof CorreccionCaptura)[]).map((campo) => {
     if (campo === 'nota') return `Nota: ${texto(k.nota)}`
+    if (campo === 'conductor_id') return `Chofer: ${chofer(k.conductor_id)}`
     const antes = (c.lectura as unknown as Record<string, unknown>)[campo]
     return `${CAMPOS[campo]}: ${texto(antes)} → ${texto(k[campo])}`
   })
+}
+
+/** El nombre de un chofer por su id, para enseñar lo corregido. */
+function useNombreChofer(): (id: number | null | undefined) => string {
+  const { data } = useConductores(true)
+  return (id) => (id == null ? '—' : data?.data.find((c) => c.id === id)?.nombre ?? `#${id}`)
 }
 
 /** Una línea con lo que trae la foto. */
@@ -151,7 +161,8 @@ function FilaCaptura({ c, puedeAprobar }: { c: Captura; puedeAprobar: boolean })
   const [editandoVale, setEditandoVale] = useState(false)
   const [vale, setVale] = useState(c.vale_numero ?? '')
   const [verFoto, setVerFoto] = useState(false)
-  const lista = cambios(c)
+  const nombreChofer = useNombreChofer()
+  const lista = cambios(c, nombreChofer)
   const repetida = c.alertas.find(esRepetida)
 
   return (
@@ -257,6 +268,8 @@ function RevisarModal({ capturas, onClose }: { capturas: Captura[]; onClose: () 
     return [...ls.filter(esTicket), ...ls.filter((l) => !esTicket(l))]
   }, [capturas])
   const notas = capturas.flatMap((c) => c.correccion?.nota ? [c.correccion.nota] : [])
+  // El chofer que la oficina corrigió mientras esperaba el vale manda sobre el del vale.
+  const conductorCorregido = capturas.map((c) => c.correccion?.conductor_id).find((x) => x != null) ?? null
   const alertas = capturas.flatMap((c) => c.alertas)
 
   return (
@@ -294,6 +307,7 @@ function RevisarModal({ capturas, onClose }: { capturas: Captura[]; onClose: () 
             valesUsados={new Set()}
             vale={vale}
             lecturasIniciales={lecturas}
+            conductorInicial={conductorCorregido}
             isPending={aprobar.isPending}
             error={aprobar.error ? (aprobar.error as Error).message : null}
             onSubmit={async (payload) => {
@@ -366,6 +380,156 @@ function tituloEsperando(grupo: Captura[]): string {
   return 'Sin número de vale'
 }
 
+// ── Corregir una carga que espera vale ──────────────────────────────────────
+//
+// Mientras el encargado registra el vale, la oficina puede ir dejando lista la
+// carga: el número de vale, el chofer, el km y los datos de cada ticket. Todo
+// se guarda como corrección (aparte de lo leído) y, al aprobar, el formulario
+// de recarga ya sale con eso.
+
+const esTicketC = (c: Captura) => {
+  const l = lecturaEfectiva(c)
+  return l.litros != null || l.importe != null
+}
+
+interface TicketEditable {
+  id: number
+  litros: number | string
+  importe: number | string
+  despacho: string
+  fecha: string
+  hora: string
+}
+
+const PRODUCTOS = ['Diesel', 'Magna', 'Premium'] as const
+
+function CorregirCargaModal({ grupo, onClose }: { grupo: Captura[]; onClose: () => void }) {
+  const corregir = useCorregirCaptura()
+  const conductoresQuery = useConductores()
+  const choferes = (conductoresQuery.data?.data ?? []).map((c) => ({ value: String(c.id), label: c.nombre }))
+  const tickets = grupo.filter(esTicketC)
+  // El km y el producto van a los tickets; si aún no llega ninguno, a las demás fotos.
+  const destinoCarga = tickets.length ? tickets : grupo.filter((c) => c.lectura.contenido !== 'tablero')
+  const choferDe = (c: Captura) => c.correccion?.conductor_id ?? c.conductor_id
+
+  const [vale, setVale] = useState(
+    grupo.find((c) => c.vale_numero && /[A-Z]{2}/i.test(c.vale_numero))?.vale_numero
+      ?? grupo.find((c) => c.vale_numero)?.vale_numero ?? '')
+  const chofer0 = grupo.map(choferDe).find((x) => x != null)
+  const [chofer, setChofer] = useState<string | null>(chofer0 != null ? String(chofer0) : null)
+  const km0 = destinoCarga.map((c) => lecturaEfectiva(c).kilometraje).find((x) => x != null)
+    ?? grupo.map((c) => lecturaEfectiva(c).kilometraje).find((x) => x != null)
+  const [km, setKm] = useState<number | string>(km0 ?? '')
+  const prod0 = destinoCarga.map((c) => lecturaEfectiva(c).producto).find(Boolean) ?? null
+  const [producto, setProducto] = useState<string | null>(prod0)
+  const [filas, setFilas] = useState<TicketEditable[]>(() => tickets.map((c) => {
+    const l = lecturaEfectiva(c)
+    return {
+      id: c.id, litros: l.litros ?? '', importe: l.importe ?? '',
+      despacho: l.despacho ?? '', fecha: l.fecha ?? '', hora: l.hora ?? '',
+    }
+  }))
+  const [error, setError] = useState<string | null>(null)
+  const [guardando, setGuardando] = useState(false)
+
+  const cambiarFila = (i: number, campo: keyof TicketEditable, v: number | string) =>
+    setFilas((fs) => fs.map((f, j) => (j === i ? { ...f, [campo]: v } : f)))
+
+  /** Solo lo que cambió de cada foto: lo demás se queda como se leyó. */
+  function cambiosDe(c: Captura): CorreccionCaptura {
+    const l = lecturaEfectiva(c)
+    const k: CorreccionCaptura = {}
+    const valeNuevo = vale.trim().toUpperCase()
+    if (valeNuevo !== (c.vale_numero ?? '')) k.vale_folio = valeNuevo || null
+    if (chofer && Number(chofer) !== choferDe(c)) k.conductor_id = Number(chofer)
+    if (destinoCarga.includes(c)) {
+      if (km !== '' && Number(km) !== l.kilometraje) k.kilometraje = Number(km)
+      if (producto && producto !== l.producto) k.producto = producto as CorreccionCaptura['producto']
+    }
+    const f = filas.find((x) => x.id === c.id)
+    if (f) {
+      const num = (v: number | string) => (v === '' ? null : Number(v))
+      const txt = (v: string) => v.trim() || null
+      if (num(f.litros) !== l.litros) k.litros = num(f.litros)
+      if (num(f.importe) !== l.importe) k.importe = num(f.importe)
+      if (txt(f.despacho) !== (l.despacho ?? null)) k.despacho = txt(f.despacho)
+      if (txt(f.fecha) !== (l.fecha ?? null)) k.fecha = txt(f.fecha)
+      if (txt(f.hora) !== (l.hora ?? null)) k.hora = txt(f.hora)
+    }
+    return k
+  }
+
+  async function guardar() {
+    setError(null)
+    setGuardando(true)
+    try {
+      // De una en una: cada corrección del vale vuelve a buscar con quién juntarse.
+      for (const c of grupo) {
+        const k = cambiosDe(c)
+        if (Object.keys(k).length) await corregir.mutateAsync({ id: c.id, cambios: k })
+      }
+      onClose()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No se pudo guardar')
+    } finally {
+      setGuardando(false)
+    }
+  }
+
+  return (
+    <Modal opened onClose={onClose} size="lg" title="Corregir la carga">
+      <Stack gap="sm">
+        <Text size="xs" c="dimmed">
+          Se guarda aparte de lo leído; al aprobar, el formulario de recarga ya sale con estos datos.
+          Al cambiar el número de vale se vuelve a buscar el vale.
+        </Text>
+        <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="xs">
+          <TextInput
+            label="Vale" placeholder="Ej. TN-0119" value={vale}
+            onChange={(e) => setVale(e.currentTarget.value.toUpperCase())}
+          />
+          <Select
+            label="Chofer" placeholder="Elige el chofer" data={choferes} value={chofer}
+            onChange={setChofer} searchable nothingFoundMessage="Sin coincidencias"
+          />
+          <NumberInput label="Km" value={km} onChange={setKm} min={0} thousandSeparator="," decimalScale={1} />
+          <Select
+            label="Producto" placeholder="—" data={[...PRODUCTOS]} value={producto}
+            onChange={setProducto} clearable
+          />
+        </SimpleGrid>
+        {filas.map((f, i) => (
+          <Stack key={f.id} gap={6}>
+            <Divider label={filas.length > 1 ? `Ticket ${i + 1}` : 'Ticket'} labelPosition="left" />
+            <Group align="flex-start" wrap="nowrap" gap="sm">
+              {grupo.find((c) => c.id === f.id)?.tiene_foto && (
+                <a href={urlFotoCaptura(f.id)} target="_blank" rel="noreferrer">
+                  <Image src={urlFotoCaptura(f.id)} w={64} h={64} radius="sm" fit="cover" alt="Ticket" />
+                </a>
+              )}
+              <SimpleGrid cols={{ base: 2, sm: 3 }} spacing="xs" style={{ flex: 1 }}>
+                <NumberInput label="Litros" value={f.litros} onChange={(v) => cambiarFila(i, 'litros', v)} min={0} decimalScale={3} />
+                <NumberInput label="Importe" value={f.importe} onChange={(v) => cambiarFila(i, 'importe', v)} min={0} decimalScale={2} prefix="$" />
+                <TextInput label="Despacho" value={f.despacho} onChange={(e) => cambiarFila(i, 'despacho', e.currentTarget.value)} />
+                <TextInput label="Fecha" type="date" value={f.fecha} onChange={(e) => cambiarFila(i, 'fecha', e.currentTarget.value)} />
+                <TextInput label="Hora" placeholder="HH:MM" value={f.hora} onChange={(e) => cambiarFila(i, 'hora', e.currentTarget.value)} />
+              </SimpleGrid>
+            </Group>
+          </Stack>
+        ))}
+        {!filas.length && (
+          <Text size="xs" c="orange.8">Aún no llega la foto del ticket: los litros e importe se corrigen cuando llegue.</Text>
+        )}
+        {error && <Alert color="red" p="xs">{error}</Alert>}
+        <Group justify="flex-end" gap="xs">
+          <Button variant="default" onClick={onClose} disabled={guardando}>Cancelar</Button>
+          <Button onClick={guardar} loading={guardando}>Guardar</Button>
+        </Group>
+      </Stack>
+    </Modal>
+  )
+}
+
 // ── La bandeja ──────────────────────────────────────────────────────────────
 
 export default function CapturasPendientes() {
@@ -373,6 +537,7 @@ export default function CapturasPendientes() {
   const puedeAprobar = ROLES_APRUEBAN.includes(rol ?? '')
   const { data, isLoading, error } = useCapturas()
   const [revisando, setRevisando] = useState<Captura[] | null>(null)
+  const [corrigiendo, setCorrigiendo] = useState<Captura[] | null>(null)
 
   const { listas, esperando } = useMemo(() => {
     const porVale = new Map<number, Captura[]>()
@@ -465,11 +630,23 @@ export default function CapturasPendientes() {
                 return (
                   <Card key={grupo[0].id} withBorder padding="sm" style={tarde ? { borderColor: 'var(--mantine-color-red-5)' } : undefined}>
                     <Stack gap="xs">
-                      <Group gap="xs">
-                        <Text fw={600}>{tituloEsperando(grupo)}</Text>
-                        {grupo.length > 1 && <Badge size="sm" variant="light" color="gray">{grupo.length} fotos</Badge>}
-                        {tickets > 1 && <Badge size="sm" variant="light">{tickets} tickets</Badge>}
-                        {tarde && <Badge color="red" variant="light">{dias} días sin registrarse el vale</Badge>}
+                      <Group justify="space-between" wrap="nowrap" align="flex-start">
+                        <Stack gap={0}>
+                          <Group gap="xs">
+                            <Text fw={600}>{tituloEsperando(grupo)}</Text>
+                            {grupo.length > 1 && <Badge size="sm" variant="light" color="gray">{grupo.length} fotos</Badge>}
+                            {tickets > 1 && <Badge size="sm" variant="light">{tickets} tickets</Badge>}
+                            {tarde && <Badge color="red" variant="light">{dias} días sin registrarse el vale</Badge>}
+                          </Group>
+                          {grupo.find((c) => c.conductor)?.conductor && (
+                            <Text size="sm" c="dimmed">{grupo.find((c) => c.conductor)!.conductor}</Text>
+                          )}
+                        </Stack>
+                        {puedeAprobar && (
+                          <Button size="xs" variant="light" leftSection={<IconEdit size={14} />} onClick={() => setCorrigiendo(grupo)}>
+                            Corregir carga
+                          </Button>
+                        )}
                       </Group>
                       {grupo.map((c) => <FilaCaptura key={c.id} c={c} puedeAprobar={puedeAprobar} />)}
                     </Stack>
@@ -481,6 +658,7 @@ export default function CapturasPendientes() {
         )}
 
       {revisando && <RevisarModal capturas={revisando} onClose={() => setRevisando(null)} />}
+      {corrigiendo && <CorregirCargaModal grupo={corrigiendo} onClose={() => setCorrigiendo(null)} />}
     </Stack>
   )
 }
