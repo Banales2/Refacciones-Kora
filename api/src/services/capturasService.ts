@@ -2,6 +2,7 @@ import * as repo from '../repositories/capturasRepo'
 import type { Captura, CorreccionCaptura } from '../repositories/capturasRepo'
 import * as recargasService from './recargasService'
 import * as conductoresRepo from '../repositories/conductoresRepo'
+import * as vehiculosRepo from '../repositories/vehiculosRepo'
 import { juntarTableros, juntarTanques, ligarCaptura } from './capturasLigado'
 import { calcularAlertas } from './capturasAlertas'
 import { createHash } from 'crypto'
@@ -145,6 +146,9 @@ export async function corregir(id: number, cambios: CorreccionCaptura, alcance: 
   if (c.estado !== 'pendiente') throw new ConflictError('La captura ya se resolvió')
   if (cambios.conductor_id != null && !await conductoresRepo.findById(cambios.conductor_id)) {
     throw new ValidationError('El chofer no existe')
+  }
+  if (cambios.vehiculo_id != null && !await vehiculosRepo.findById(cambios.vehiculo_id)) {
+    throw new ValidationError('La unidad no existe')
   }
   const correccion: CorreccionCaptura = { ...(c.correccion ?? {}), ...cambios }
   const cambiaVale = cambios.vale_folio !== undefined

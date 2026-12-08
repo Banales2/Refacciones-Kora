@@ -25,6 +25,11 @@ export interface CorreccionCaptura {
    * y en la columna `conductor_id`; al aprobar manda sobre el chofer del vale.
    */
   conductor_id?: number | null
+  /**
+   * La unidad, si la oficina la cambió mientras esperaba vale. Al aprobar, la
+   * recarga va a esta unidad; si el vale es de otra, se le corrige al vale.
+   */
+  vehiculo_id?: number | null
   /** Lo que el chofer quiso decir con sus palabras, si lo dijo. */
   nota?:        string | null
 }
@@ -50,6 +55,8 @@ export interface Captura {
   vale_usado:    boolean
   vehiculo_id:   number | null
   vehiculo:      string | null
+  /** La unidad corregida (`correccion.vehiculo_id`), para enseñarla. */
+  vehiculo_corregido: string | null
   tiene_foto:    boolean
   estado:        EstadoCaptura
   recarga_id:    number | null
@@ -94,6 +101,9 @@ const SELECT_CAPTURA = `
          CASE WHEN v.id IS NOT NULL
               THEN CONCAT(m.marca, ' ', m.nombre, ' · ', COALESCE(NULLIF(v.placas, ''), v.numero_serie))
          END AS vehiculo,
+         CASE WHEN vc.id IS NOT NULL
+              THEN CONCAT(mc.marca, ' ', mc.nombre, ' · ', COALESCE(NULLIF(vc.placas, ''), vc.numero_serie))
+         END AS vehiculo_corregido,
          CAST(CASE WHEN cr.foto IS NULL THEN 0 ELSE 1 END AS BIT) AS tiene_foto,
          cr.estado, cr.recarga_id,
          DATEDIFF(day,
@@ -103,6 +113,8 @@ const SELECT_CAPTURA = `
   LEFT JOIN vales_gasolina vg ON vg.id = cr.vale_id
   LEFT JOIN vehiculos v ON v.id = vg.vehiculo_id
   LEFT JOIN modelos   m ON m.id = v.modelo_id
+  LEFT JOIN vehiculos vc ON vc.id = TRY_CAST(JSON_VALUE(cr.correccion, '$.vehiculo_id') AS int)
+  LEFT JOIN modelos   mc ON mc.id = vc.modelo_id
   LEFT JOIN conductores co ON co.id = COALESCE(vg.conductor_id, cr.conductor_id)
 `
 

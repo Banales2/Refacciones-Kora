@@ -14,15 +14,17 @@ import {
   SimpleGrid, TextInput, ActionIcon, Tooltip, Progress, Select, NumberInput, Divider,
 } from '@mantine/core'
 import {
-  IconCamera, IconClipboard, IconPencil, IconTrash, IconCheck, IconX, IconEdit,
+  IconCamera, IconClipboard, IconPencil, IconTrash, IconCheck, IconX, IconEye,
 } from '@tabler/icons-react'
+import { useDebouncedValue } from '@mantine/hooks'
 import {
   useCapturas, useSubirCaptura, useCorregirCaptura, useDescartarCaptura, useAprobarCapturas,
   lecturaEfectiva, urlFotoCaptura, DIAS_ALERTA_SIN_VALE, esRepetida,
   type Captura, type CorreccionCaptura,
 } from '../hooks/useCapturas'
 import { useValesGasolina } from '../hooks/useValesGasolina'
-import { useVehiculo } from '../hooks/useVehiculos'
+import { useVehiculo, useVehiculos } from '../hooks/useVehiculos'
+import { opcionVehiculo, renderOpcionVehiculo, sinFiltroLocal } from './OpcionVehiculo'
 import { usePermisos } from '../hooks/usePermisos'
 import { useConductores } from '../hooks/useConductores'
 import { RecargaForm } from './RecargasSection'
@@ -37,7 +39,8 @@ const ROLES_APRUEBAN = ['admin', 'editor', 'responsable']
 // Nombres legibles de lo que se puede corregir, para enseñar qué cambió.
 const CAMPOS: Record<keyof CorreccionCaptura, string> = {
   litros: 'Litros', importe: 'Importe', kilometraje: 'Km', despacho: 'Despacho',
-  fecha: 'Fecha', hora: 'Hora', producto: 'Producto', vale_folio: 'Vale', conductor_id: 'Chofer', nota: 'Nota',
+  fecha: 'Fecha', hora: 'Hora', producto: 'Producto', vale_folio: 'Vale', conductor_id: 'Chofer',
+  vehiculo_id: 'Unidad', nota: 'Nota',
 }
 
 function texto(v: unknown): string {
@@ -52,6 +55,7 @@ function cambios(c: Captura, chofer: (id: number | null | undefined) => string):
   return (Object.keys(k) as (keyof CorreccionCaptura)[]).map((campo) => {
     if (campo === 'nota') return `Nota: ${texto(k.nota)}`
     if (campo === 'conductor_id') return `Chofer: ${chofer(k.conductor_id)}`
+    if (campo === 'vehiculo_id') return `Unidad: ${c.vehiculo_corregido ?? '—'}`
     const antes = (c.lectura as unknown as Record<string, unknown>)[campo]
     return `${CAMPOS[campo]}: ${texto(antes)} → ${texto(k[campo])}`
   })
@@ -155,7 +159,11 @@ function SubirFotos() {
 
 // ── Una captura dentro de su tarjeta ────────────────────────────────────────
 
-function FilaCaptura({ c, puedeAprobar }: { c: Captura; puedeAprobar: boolean }) {
+function FilaCaptura({ c, puedeAprobar, lapizVale = true }: {
+  c: Captura; puedeAprobar: boolean
+  /** Dentro de "Corregir carga" el vale se cambia para toda la carga, no foto por foto. */
+  lapizVale?: boolean
+}) {
   const descartar = useDescartarCaptura()
   const corregir = useCorregirCaptura()
   const [editandoVale, setEditandoVale] = useState(false)
@@ -225,11 +233,11 @@ function FilaCaptura({ c, puedeAprobar }: { c: Captura; puedeAprobar: boolean })
       </Stack>
       {puedeAprobar && !editandoVale && (
         <Group gap={2} wrap="nowrap">
-          <Tooltip label="Corregir el número de vale">
+          {lapizVale && <Tooltip label="Corregir el número de vale">
             <ActionIcon variant="subtle" onClick={() => { setVale(c.vale_numero ?? ''); setEditandoVale(true) }} aria-label="Corregir vale">
               <IconPencil size={16} />
             </ActionIcon>
-          </Tooltip>
+          </Tooltip>}
           <Tooltip label="Descartar (repetida, no es ticket, ya se capturó)">
             <ActionIcon
               variant="subtle" color="red" loading={descartar.isPending}
@@ -254,7 +262,10 @@ function RevisarModal({ capturas, onClose }: { capturas: Captura[]; onClose: () 
   const valeId = capturas[0].vale_id!
   const valesQuery = useValesGasolina()
   const vale = valesQuery.data?.data.find((v) => v.id === valeId)
-  const vehQuery = useVehiculo(vale?.vehiculo_id)
+  // La unidad que la oficina corrigió mientras esperaba el vale manda sobre la
+  // del vale; el formulario le corrige la unidad al vale al guardar.
+  const vehiculoCorregido = capturas.map((c) => c.correccion?.vehiculo_id).find((x) => x != null) ?? null
+  const vehQuery = useVehiculo(vehiculoCorregido ?? vale?.vehiculo_id)
   const vehiculo = vehQuery.data?.data
   const aprobar = useAprobarCapturas()
   // Calculadas una vez: el formulario las aplica al abrirse y no deben cambiar
@@ -288,6 +299,14 @@ function RevisarModal({ capturas, onClose }: { capturas: Captura[]; onClose: () 
             title={alertas.some((a) => a.grave) ? 'Antes de aprobar: puede estar repetida o mal leída' : 'Revisa'}
           >
             {alertas.map((a, i) => <Text key={i} size="sm">• {a.mensaje}</Text>)}
+          </Alert>
+        )}
+        {vale && vehiculoCorregido != null && vehiculoCorregido !== vale.vehiculo_id && (
+          <Alert color="yellow" p="xs">
+            <Text size="sm">
+              Se corrigió la unidad a {capturas.find((c) => c.vehiculo_corregido)?.vehiculo_corregido ?? 'otra'}, pero
+              el vale {vale.folio} es de otra unidad. Al guardar, el vale también se corrige a esta.
+            </Text>
           </Alert>
         )}
         {notas.length > 0 && (
@@ -403,7 +422,42 @@ interface TicketEditable {
 
 const PRODUCTOS = ['Diesel', 'Magna', 'Premium'] as const
 
-function CorregirCargaModal({ grupo, onClose }: { grupo: Captura[]; onClose: () => void }) {
+/**
+ * La unidad, buscando contra la API: la flota pasa de una página. La elegida
+ * se queda como opción aunque no salga en la búsqueda.
+ */
+function SelectUnidad({ value, label, onChange }: {
+  value: string | null; label: string | null; onChange: (id: string | null, label: string | null) => void
+}) {
+  const [busqueda, setBusqueda] = useState('')
+  const [debounced] = useDebouncedValue(busqueda, 300)
+  const { data, isLoading } = useVehiculos(1, debounced, undefined, undefined, 20)
+  const opciones = useMemo(() => {
+    const opts = (data?.data ?? []).map(opcionVehiculo)
+    if (value && !opts.some((o) => o.value === value)) opts.unshift({ value, label: label ?? `Unidad ${value}` })
+    return opts
+  }, [data, value, label])
+  return (
+    <Select
+      label="Unidad" placeholder="Busca por marca, modelo, serie o placas"
+      data={opciones} searchable filter={sinFiltroLocal} renderOption={renderOpcionVehiculo}
+      value={value} searchValue={busqueda} onSearchChange={setBusqueda}
+      onChange={(id) => onChange(id, opciones.find((o) => o.value === id)?.label ?? null)}
+      rightSection={isLoading ? <Loader size="xs" /> : undefined}
+      nothingFoundMessage={isLoading ? 'Buscando…' : 'Sin resultados'}
+    />
+  )
+}
+
+/** La unidad de una foto: la corregida, o la reconocida por las placas. */
+const unidadDe = (c: Captura) => {
+  const l = lecturaEfectiva(c)
+  return l.vehiculo_id != null ? { id: l.vehiculo_id, label: l.vehiculo_label } : null
+}
+
+function CorregirCargaModal({ grupo, puedeAprobar, onClose }: {
+  grupo: Captura[]; puedeAprobar: boolean; onClose: () => void
+}) {
   const corregir = useCorregirCaptura()
   const conductoresQuery = useConductores()
   const choferes = (conductoresQuery.data?.data ?? []).map((c) => ({ value: String(c.id), label: c.nombre }))
@@ -417,6 +471,10 @@ function CorregirCargaModal({ grupo, onClose }: { grupo: Captura[]; onClose: () 
       ?? grupo.find((c) => c.vale_numero)?.vale_numero ?? '')
   const chofer0 = grupo.map(choferDe).find((x) => x != null)
   const [chofer, setChofer] = useState<string | null>(chofer0 != null ? String(chofer0) : null)
+  // La del ticket primero: en la foto del vale las placas van escritas a mano.
+  const unidad0 = [...destinoCarga, ...grupo].map(unidadDe).find((u) => u != null) ?? null
+  const [unidad, setUnidad] = useState<{ id: string | null; label: string | null }>(
+    { id: unidad0 ? String(unidad0.id) : null, label: unidad0?.label ?? null })
   const km0 = destinoCarga.map((c) => lecturaEfectiva(c).kilometraje).find((x) => x != null)
     ?? grupo.map((c) => lecturaEfectiva(c).kilometraje).find((x) => x != null)
   const [km, setKm] = useState<number | string>(km0 ?? '')
@@ -442,6 +500,10 @@ function CorregirCargaModal({ grupo, onClose }: { grupo: Captura[]; onClose: () 
     const valeNuevo = vale.trim().toUpperCase()
     if (valeNuevo !== (c.vale_numero ?? '')) k.vale_folio = valeNuevo || null
     if (chofer && Number(chofer) !== choferDe(c)) k.conductor_id = Number(chofer)
+    // Solo si se cambió: las fotos pueden traer placas distintas (la tarjeta
+    // de crédito en el ticket) y no hay que "corregir" lo que nadie tocó.
+    if (unidad.id && unidad.id !== (unidad0 ? String(unidad0.id) : null)
+      && Number(unidad.id) !== c.correccion?.vehiculo_id) k.vehiculo_id = Number(unidad.id)
     if (destinoCarga.includes(c)) {
       if (km !== '' && Number(km) !== l.kilometraje) k.kilometraje = Number(km)
       if (producto && producto !== l.producto) k.producto = producto as CorreccionCaptura['producto']
@@ -477,8 +539,13 @@ function CorregirCargaModal({ grupo, onClose }: { grupo: Captura[]; onClose: () 
   }
 
   return (
-    <Modal opened onClose={onClose} size="lg" title="Corregir la carga">
+    <Modal opened onClose={onClose} size="lg" title={`${tituloEsperando(grupo)} · esperando vale`}>
       <Stack gap="sm">
+        <Stack gap="xs">
+          {grupo.map((c) => <FilaCaptura key={c.id} c={c} puedeAprobar={puedeAprobar} lapizVale={false} />)}
+        </Stack>
+        {puedeAprobar && <>
+        <Divider label="Corregir" labelPosition="left" />
         <Text size="xs" c="dimmed">
           Se guarda aparte de lo leído; al aprobar, el formulario de recarga ya sale con estos datos.
           Al cambiar el número de vale se vuelve a buscar el vale.
@@ -487,6 +554,10 @@ function CorregirCargaModal({ grupo, onClose }: { grupo: Captura[]; onClose: () 
           <TextInput
             label="Vale" placeholder="Ej. TN-0119" value={vale}
             onChange={(e) => setVale(e.currentTarget.value.toUpperCase())}
+          />
+          <SelectUnidad
+            value={unidad.id} label={unidad.label}
+            onChange={(id, label) => setUnidad({ id, label })}
           />
           <Select
             label="Chofer" placeholder="Elige el chofer" data={choferes} value={chofer}
@@ -525,8 +596,66 @@ function CorregirCargaModal({ grupo, onClose }: { grupo: Captura[]; onClose: () 
           <Button variant="default" onClick={onClose} disabled={guardando}>Cancelar</Button>
           <Button onClick={guardar} loading={guardando}>Guardar</Button>
         </Group>
+        </>}
       </Stack>
     </Modal>
+  )
+}
+
+// ── Una carga que espera vale, en corto ─────────────────────────────────────
+
+function TarjetaEsperando({ grupo, puedeAprobar, nombreChofer, onAbrir }: {
+  grupo: Captura[]; puedeAprobar: boolean
+  nombreChofer: (id: number | null | undefined) => string
+  onAbrir: () => void
+}) {
+  const dias = Math.max(...grupo.map((c) => c.dias))
+  const tarde = dias >= DIAS_ALERTA_SIN_VALE
+  const ls = grupo.map(lecturaEfectiva)
+  const tickets = ls.filter((l) => l.litros != null || l.importe != null)
+  const suma = (xs: (number | null)[]) => xs.some((x) => x != null) ? xs.reduce<number>((a, x) => a + (x ?? 0), 0) : null
+  const litros = suma(tickets.map((l) => l.litros))
+  const importe = suma(tickets.map((l) => l.importe))
+  const km = (tickets.find((l) => l.kilometraje != null) ?? ls.find((l) => l.kilometraje != null))?.kilometraje
+  const fecha = tickets.find((l) => l.fecha)?.fecha
+  const unidad = ls.find((l) => l.vehiculo_label)?.vehiculo_label
+  const choferId = grupo.map((c) => c.correccion?.conductor_id).find((x) => x != null)
+  const chofer = choferId != null ? nombreChofer(choferId) : grupo.find((c) => c.conductor)?.conductor
+  const alertas = grupo.flatMap((c) => c.alertas)
+  const corregida = grupo.some((c) => c.correccion && Object.keys(c.correccion).some((k) => k !== 'nota'))
+  const datos = [
+    litros != null && `${formatLitros(litros)} L`,
+    importe != null && formatMXN(importe),
+    km != null && `${km.toLocaleString('es-MX')} km`,
+    fecha,
+  ].filter(Boolean).join(' · ')
+
+  return (
+    <Card withBorder padding="sm" style={tarde ? { borderColor: 'var(--mantine-color-red-5)' } : undefined}>
+      <Group justify="space-between" wrap="nowrap" align="flex-start">
+        <Stack gap={2} style={{ minWidth: 0 }}>
+          <Group gap="xs">
+            <Text fw={600}>{tituloEsperando(grupo)}</Text>
+            {grupo.length > 1 && <Badge size="sm" variant="light" color="gray">{grupo.length} fotos</Badge>}
+            {tickets.length > 1 && <Badge size="sm" variant="light">{tickets.length} tickets</Badge>}
+            {corregida && <Badge size="sm" variant="light" color="orange">Corregida</Badge>}
+            {alertas.length > 0 && (
+              <Badge size="sm" variant="light" color={alertas.some((a) => a.grave) ? 'red' : 'yellow'}>
+                {alertas.length} aviso{alertas.length > 1 ? 's' : ''}
+              </Badge>
+            )}
+            {tarde && <Badge color="red" variant="light">{dias} días sin registrarse el vale</Badge>}
+          </Group>
+          <Text size="sm" c="dimmed">{unidad ?? 'Unidad sin reconocer'} · {chofer ?? 'Sin chofer'}</Text>
+          {datos && <Text size="sm">{datos}</Text>}
+        </Stack>
+        <Tooltip label={puedeAprobar ? 'Ver y corregir la carga' : 'Ver la carga'}>
+          <ActionIcon variant="light" size="lg" onClick={onAbrir} aria-label="Ver y corregir la carga">
+            {puedeAprobar ? <IconPencil size={18} /> : <IconEye size={18} />}
+          </ActionIcon>
+        </Tooltip>
+      </Group>
+    </Card>
   )
 }
 
@@ -536,8 +665,11 @@ export default function CapturasPendientes() {
   const { rol } = usePermisos()
   const puedeAprobar = ROLES_APRUEBAN.includes(rol ?? '')
   const { data, isLoading, error } = useCapturas()
+  const nombreChofer = useNombreChofer()
   const [revisando, setRevisando] = useState<Captura[] | null>(null)
-  const [corrigiendo, setCorrigiendo] = useState<Captura[] | null>(null)
+  // Por la primera foto de la carga, no la carga misma: así el modal ve las
+  // fotos al día (una descartada desaparece) mientras está abierto.
+  const [abierta, setAbierta] = useState<number | null>(null)
 
   const { listas, esperando } = useMemo(() => {
     const porVale = new Map<number, Captura[]>()
@@ -549,6 +681,7 @@ export default function CapturasPendientes() {
     }
     return { listas: [...porVale.values()], esperando: agruparEsperando(sinVale) }
   }, [data])
+  const cargaAbierta = abierta == null ? null : esperando.find((g) => g.some((c) => c.id === abierta)) ?? null
 
   return (
     <Stack gap="md">
@@ -615,50 +748,26 @@ export default function CapturasPendientes() {
                 <Badge variant="light" color="gray">{esperando.length}</Badge>
               </Group>
               <Text size="xs" c="dimmed">
-                Se ligan solas en cuanto el encargado registra el vale. Los tickets de otro tanque se juntan solos
-                con la foto de su misma carga que trae el vale (misma bomba, despachos seguidos o minutos de
-                diferencia). Si no se juntaron, o el número se leyó mal, escríbelo con el lápiz.
+                Una tarjeta por carga. Se ligan solas en cuanto el encargado registra el vale; mientras tanto,
+                con el lápiz se ven sus fotos y se corrige lo que haga falta: vale, unidad, chofer, km, litros…
               </Text>
               {esperando.length === 0 && <Text size="sm" c="dimmed">Ninguna.</Text>}
-              {esperando.map((grupo) => {
-                const dias = Math.max(...grupo.map((c) => c.dias))
-                const tarde = dias >= DIAS_ALERTA_SIN_VALE
-                const tickets = grupo.filter((c) => {
-                  const l = lecturaEfectiva(c)
-                  return l.litros != null || l.importe != null
-                }).length
-                return (
-                  <Card key={grupo[0].id} withBorder padding="sm" style={tarde ? { borderColor: 'var(--mantine-color-red-5)' } : undefined}>
-                    <Stack gap="xs">
-                      <Group justify="space-between" wrap="nowrap" align="flex-start">
-                        <Stack gap={0}>
-                          <Group gap="xs">
-                            <Text fw={600}>{tituloEsperando(grupo)}</Text>
-                            {grupo.length > 1 && <Badge size="sm" variant="light" color="gray">{grupo.length} fotos</Badge>}
-                            {tickets > 1 && <Badge size="sm" variant="light">{tickets} tickets</Badge>}
-                            {tarde && <Badge color="red" variant="light">{dias} días sin registrarse el vale</Badge>}
-                          </Group>
-                          {grupo.find((c) => c.conductor)?.conductor && (
-                            <Text size="sm" c="dimmed">{grupo.find((c) => c.conductor)!.conductor}</Text>
-                          )}
-                        </Stack>
-                        {puedeAprobar && (
-                          <Button size="xs" variant="light" leftSection={<IconEdit size={14} />} onClick={() => setCorrigiendo(grupo)}>
-                            Corregir carga
-                          </Button>
-                        )}
-                      </Group>
-                      {grupo.map((c) => <FilaCaptura key={c.id} c={c} puedeAprobar={puedeAprobar} />)}
-                    </Stack>
-                  </Card>
-                )
-              })}
+              {esperando.map((grupo) => (
+                <TarjetaEsperando
+                  key={grupo[0].id} grupo={grupo} puedeAprobar={puedeAprobar}
+                  nombreChofer={nombreChofer} onAbrir={() => setAbierta(grupo[0].id)}
+                />
+              ))}
             </Stack>
           </>
         )}
 
       {revisando && <RevisarModal capturas={revisando} onClose={() => setRevisando(null)} />}
-      {corrigiendo && <CorregirCargaModal grupo={corrigiendo} onClose={() => setCorrigiendo(null)} />}
+      {cargaAbierta && (
+        <CorregirCargaModal
+          key={cargaAbierta[0].id} grupo={cargaAbierta} puedeAprobar={puedeAprobar} onClose={() => setAbierta(null)}
+        />
+      )}
     </Stack>
   )
 }

@@ -33,7 +33,9 @@ foto ─► se lee (lecturaTicketService) ─► captura pendiente
   falla, el alta del vale no falla: las capturas siguen esperando.
 - **"Esperando vale" se agrupa por carga**: una tarjeta por número de vale
   ("0119" y "TN-0119" juntas; TN-0119 y GT-0119 aparte), con el tablero junto
-  a su ticket. Sin número ni ticket, cada foto va sola.
+  a su ticket. Sin número ni ticket, cada foto va sola. La tarjeta va en
+  corto (unidad, chofer, litros, importe, km, fecha y cuántos avisos); las
+  fotos y todo lo demás se ven con el **lápiz**.
 - **A los 2 días sin vale se marca en rojo**: alguien cargó con un vale que nadie
   registró.
 - **Las capturas de un mismo vale se aprueban juntas como UNA recarga**: la foto
@@ -136,13 +138,17 @@ borra el dato leído.
 - **El chofer** corregirá por WhatsApp cuando exista el bot (llamará a
   `capturasService.corregir`). Es opcional: si no corrige nada, se aprueba lo
   leído.
-- **La oficina** puede dejar lista la carga mientras espera vale: **"Corregir
-  carga"** en la tarjeta de "Esperando vale" cambia de una vez el número de
-  vale (a todas sus fotos), el chofer, el km y el producto (a sus tickets) y
-  los litros, importe, despacho, fecha y hora de cada ticket. Solo se manda lo
-  que cambió. Al aprobar, el formulario de recarga sale con eso, y el chofer
-  corregido (`correccion.conductor_id`, también en la columna) manda sobre el
-  del vale. El lápiz de cada foto sigue sirviendo para el número de vale.
+- **La oficina** puede dejar lista la carga mientras espera vale: el **lápiz**
+  de la tarjeta de "Esperando vale" abre sus fotos (con avisos y el botón de
+  descartar cada una) y cambia de una vez el número de vale y la unidad (a
+  todas sus fotos), el chofer, el km y el producto (a sus tickets) y los
+  litros, importe, despacho, fecha y hora de cada ticket. Solo se manda lo que
+  cambió; la unidad, solo si se tocó (el ticket puede traer las placas de la
+  tarjeta de crédito). Al aprobar, el formulario de recarga sale con eso. El
+  chofer corregido (`correccion.conductor_id`, también en la columna) y la
+  unidad corregida (`correccion.vehiculo_id`) mandan sobre los del vale; si la
+  unidad no es la del vale, se avisa y al guardar se le corrige al vale. Sin
+  permiso de corregir, el botón es un ojo: solo ver.
 - Cambiar el número de vale suelta la captura de su vale y la vuelve a buscar.
 
 ## Permisos

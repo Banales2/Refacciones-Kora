@@ -16,6 +16,8 @@ export interface CorreccionCaptura {
   vale_folio?:  string | null
   /** El chofer, si la oficina lo cambió: al aprobar manda sobre el del vale. */
   conductor_id?: number | null
+  /** La unidad, si la oficina la cambió: al aprobar, la recarga va a esta. */
+  vehiculo_id?: number | null
   nota?:        string | null
 }
 
@@ -39,6 +41,8 @@ export interface Captura {
   vale_usado:   boolean
   vehiculo_id:  number | null
   vehiculo:     string | null
+  /** La unidad corregida (`correccion.vehiculo_id`), para enseñarla. */
+  vehiculo_corregido: string | null
   tiene_foto:   boolean
   estado:       'pendiente' | 'aprobada' | 'descartada'
   recarga_id:   number | null
@@ -87,6 +91,10 @@ export function lecturaEfectiva(c: Captura): LecturaTicket {
   if (k.producto    !== undefined) l.producto    = k.producto
   if (k.vale_folio  !== undefined) l.vale_folio  = k.vale_folio
   if (k.conductor_id !== undefined) l.conductor_id = k.conductor_id
+  if (k.vehiculo_id !== undefined) {
+    l.vehiculo_id = k.vehiculo_id
+    l.vehiculo_label = c.vehiculo_corregido
+  }
   return l
 }
 

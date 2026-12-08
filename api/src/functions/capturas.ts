@@ -91,6 +91,7 @@ const CorreccionSchema = z.object({
   vale_folio:  z.string().trim().toUpperCase().max(30).regex(/^[A-Z0-9-]*$/, 'Solo letras, números y guiones')
     .transform((v) => v || null).nullable().optional(),
   conductor_id: z.coerce.number().int().positive().nullable().optional(),
+  vehiculo_id: z.coerce.number().int().positive().nullable().optional(),
   nota:        z.string().trim().max(300).regex(TEXTO_LIBRE, 'Contiene caracteres no permitidos').nullable().optional(),
 }).strict()
 
