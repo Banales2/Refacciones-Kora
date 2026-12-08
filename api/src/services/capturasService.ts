@@ -38,7 +38,11 @@ export class FotoDeTablero extends ValidationError {
 /** Lee la foto y la deja en la bandeja; intenta ligarla a su vale de una vez. */
 export async function crearDesdeFoto(
   imagenBase64: string, mediaType: MediaType,
-  quien: { creadoPor: string; sucursalId: number | null; origen?: 'app' | 'whatsapp'; telefono?: string | null; conductorId?: number | null },
+  quien: {
+    creadoPor: string; sucursalId: number | null; origen?: 'app' | 'whatsapp'; telefono?: string | null; conductorId?: number | null
+    /** El bot junta el km al cerrar la tanda, con todas sus fotos ya guardadas. */
+    enTanda?: boolean
+  },
 ): Promise<Captura> {
   const foto = Buffer.from(imagenBase64, 'base64')
   // La misma foto otra vez (reenviada, o subida por dos personas): se ataja
@@ -77,7 +81,10 @@ export async function crearDesdeFoto(
   // trae, sea esta la que llegó primero o la segunda.
   await juntarTanques()
   // El km del tablero con el ticket del mismo chofer, llegue antes o después.
-  if (esWhatsapp) await juntarTableros(quien.telefono!)
+  // En una tanda del bot NO: los tickets de la tanda aún se están leyendo, y el
+  // único ticket sin km a la vista era el de la carga ANTERIOR (el tablero de
+  // TN-0203 le puso su km al ticket de TN-0133, mandado 37 s antes).
+  if (esWhatsapp && !quien.enTanda) await juntarTableros(quien.telefono!)
   return (await repo.findById(id))!
 }
 

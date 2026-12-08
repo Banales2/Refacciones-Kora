@@ -372,7 +372,21 @@ export async function juntarTableros(telefono: string): Promise<void> {
     const ticket = sinKm
       .filter((k) => !usados.has(k.id) && horas(k.creado_en, t.creado_en) <= HORAS_TABLERO)
       .sort((a, b) => horas(a.creado_en, t.creado_en) - horas(b.creado_en, t.creado_en))[0]
-    if (!ticket) continue
+    if (!ticket) {
+      // Ningún ticket le falta km, pero uno reciente del chofer trae el MISMO
+      // km: es el tablero de esa carga, mandado otra vez o aparte. Se queda
+      // con ella como evidencia en vez de quedarse suelto en la bandeja.
+      const km = Math.round(lecturaEfectiva(t).kilometraje!)
+      const igual = mias
+        .filter((k) => {
+          const l = lecturaEfectiva(k)
+          return (l.litros != null || l.importe != null) && l.kilometraje != null
+            && Math.round(l.kilometraje) === km && horas(k.creado_en, t.creado_en) <= HORAS_TABLERO
+        })
+        .sort((a, b) => horas(a.creado_en, t.creado_en) - horas(b.creado_en, t.creado_en))[0]
+      if (igual) await atarTablero(t, igual, 'Tablero con el mismo km que este ticket.')
+      continue
+    }
     usados.add(ticket.id)
     const km = lecturaEfectiva(t).kilometraje!
     // Los otros tanques de la misma carga llevan el mismo km: los del mismo

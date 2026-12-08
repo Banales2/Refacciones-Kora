@@ -5,7 +5,7 @@ import * as capturasService from './capturasService'
 import * as capturasRepo from '../repositories/capturasRepo'
 import * as whatsappRepo from '../repositories/whatsappRepo'
 import { numeroDeVale } from '../shared/vales'
-import { atarTablero, juntarTanda } from './capturasLigado'
+import { atarTablero, juntarTableros, juntarTanda } from './capturasLigado'
 import type { Captura, CorreccionCaptura } from '../repositories/capturasRepo'
 import * as conductoresService from './conductoresService'
 import { anthropic, modelo, MEDIA_TYPES, type MediaType } from './lecturaTicketService'
@@ -380,6 +380,9 @@ async function atenderFoto(tel: string, conductorId: number, mediaId: string, id
     // luego el vale a todos, y se vuelven a ligar las que lo esperaban.
     await cerrarTablerosDeTanda(tel, capturas, notas)
     await juntarTanda(capturas)
+    // El km que cruza de tanda: un tablero mandado solo, antes o después de
+    // su ticket. Hasta aquí, cuando los tickets de esta tanda ya están.
+    await juntarTableros(tel)
   } catch (err) {
     // Lo que no se juntó lo resuelve la oficina; la respuesta sale igual.
     console.error('[whatsapp] juntar tanda', err)
@@ -396,15 +399,26 @@ async function atenderFoto(tel: string, conductorId: number, mediaId: string, id
  */
 async function cerrarTablerosDeTanda(tel: string, ids: number[], notas: string[]): Promise<void> {
   const capturas = await capturasRepo.findByIds(ids)
-  const ticket = capturas.find((c) => {
+  const tickets = capturas.filter((c) => {
     const l = lecturaEfectiva(c)
     return c.estado === 'pendiente' && (l.litros != null || l.importe != null)
   })
-  if (!ticket) return
+  if (!tickets.length) return
+  // Contra el km del ticket que sí lo trae; si ninguno, el tablero se lo da.
+  const ticket = tickets.find((c) => lecturaEfectiva(c).kilometraje != null) ?? tickets[0]
   const kmTicket = lecturaEfectiva(ticket).kilometraje
   for (const t of capturas) {
     if (t.estado !== 'pendiente' || t.lectura.contenido !== 'tablero' || t.vale_numero || t.lectura.junto_a != null) continue
     const kmTablero = lecturaEfectiva(t).kilometraje
+    // Los tanques de la tanda sin km llevan el del tablero (o el del ticket
+    // que lo trae, si no cuadran: es el que se le dice al chofer que quedó).
+    const km = kmTicket ?? kmTablero
+    if (km != null) {
+      for (const k of tickets) {
+        if (lecturaEfectiva(k).kilometraje != null) continue
+        await capturasRepo.guardarCorreccion(k.id, { ...(k.correccion ?? {}), kilometraje: km })
+      }
+    }
     if (kmTicket != null && kmTablero != null && Math.round(kmTicket) !== Math.round(kmTablero)) {
       // Diez veces más o menos es un dígito de más o de menos al leer, no
       // otro km: se dice así para que nadie lo tome por un dato distinto.
@@ -427,7 +441,7 @@ async function procesarFoto(tel: string, conductorId: number, mediaId: string): 
     }
     // El tablero también es captura: se junta con su ticket en la base.
     const captura = await capturasService.crearDesdeFoto(base64, tipo as MediaType, {
-      creadoPor: `whatsapp:${tel}`, sucursalId: null, origen: 'whatsapp', telefono: tel, conductorId,
+      creadoPor: `whatsapp:${tel}`, sucursalId: null, origen: 'whatsapp', telefono: tel, conductorId, enTanda: true,
     })
     return { captura: captura.id }
   } catch (err) {

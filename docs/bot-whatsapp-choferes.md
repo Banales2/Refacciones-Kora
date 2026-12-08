@@ -36,6 +36,16 @@ Azure las reparte entre instancias, así que **la tanda se coordina en la base**
   cercano en el tiempo (2 h) **que no traiga km**. Esa condición evita que le
   caiga a la carga anterior, que ya tiene el suyo. Funciona aunque el tablero y
   el ticket caigan en instancias distintas o la API se reinicie en medio.
+- **En una tanda, el km se junta al cerrarla**, no al leer cada foto. Al leer
+  el tablero, los tickets de su propia tanda aún no estaban guardados y el
+  único ticket sin km a la vista era el de la carga anterior: el tablero de
+  TN-0203 le puso su km al ticket de TN-0133, mandado 37 s antes (diciembre de
+  2026). Ahora, con la tanda completa, el tablero va con sus tickets y les da
+  el km a los que no lo traen (`cerrarTablerosDeTanda`); después
+  `juntarTableros` atiende el km que cruza de tanda (tablero mandado solo).
+- Un tablero sin ticket que le falte km, pero con el **mismo km** que un ticket
+  reciente del chofer, se ata a ese ticket como evidencia en vez de quedarse
+  suelto.
 - El tablero juntado queda en el grupo de su vale, con su foto como evidencia
   del km.
 - Un "tablero" con litros o importe leídos es un ticket tomado frente al
