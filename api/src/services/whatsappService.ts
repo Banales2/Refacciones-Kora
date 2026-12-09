@@ -316,9 +316,17 @@ async function atenderMensaje(m: MensajeWa): Promise<void> {
     // unos segundos llegan fotos de este chofer, era eso y no se dice nada.
     // Si no llega ninguna, la foto de verdad no pasó (las de "ver una vez",
     // por ejemplo) y se le pide reenviarla.
-    const desde = new Date(Date.now() - 3000)
-    await new Promise((r) => setTimeout(r, SEGUNDOS_ALBUM * 1000))
-    if (await whatsappRepo.llegoFotoDesde(tel, desde)) return
+    //
+    // Con mala señal, las fotos del álbum llegan a Meta mucho después que su
+    // aviso: con 8 s fijos se le dijo "esa foto no me llegó" y luego llegaron
+    // las 3 bien (diciembre de 2026). Se espera hasta SEGUNDOS_ALBUM, revisando
+    // cada 5 s para no tardar de más, y cuentan también las que llegaron antes.
+    const desde = new Date(Date.now() - SEGUNDOS_ALBUM * 1000)
+    const hasta = Date.now() + SEGUNDOS_ALBUM * 1000
+    while (Date.now() < hasta) {
+      await new Promise((r) => setTimeout(r, 5000))
+      if (await whatsappRepo.llegoFotoDesde(tel, desde)) return
+    }
     await enviarTexto(tel, 'Esa foto no me llegó: WhatsApp no me deja ver algunas fotos (por ejemplo las de '
       + '"ver una vez"). Mándala otra vez como foto normal.')
     return
@@ -336,7 +344,12 @@ async function atenderMensaje(m: MensajeWa): Promise<void> {
 // reclama la tanda con un UPDATE atómico, que solo prospera si ya no hay fotos
 // de ese chofer en proceso ni recién terminadas.
 const QUIETO_MS = 2500
-const SEGUNDOS_ALBUM = 8
+/**
+ * Cuánto se espera a las fotos de un álbum antes de decir que no llegó. Debajo
+ * del límite de ~45 s de las funciones de la Static Web App: el webhook espera
+ * a terminar antes de contestarle a Meta.
+ */
+const SEGUNDOS_ALBUM = 30
 
 /** Lo que dejó una foto: su captura, o una nota para la respuesta. */
 type ResultadoFoto = { captura?: number; nota?: string }

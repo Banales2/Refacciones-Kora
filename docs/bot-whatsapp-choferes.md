@@ -51,6 +51,10 @@ Azure las reparte entre instancias, así que **la tanda se coordina en la base**
 - Un "tablero" con litros o importe leídos es un ticket tomado frente al
   tablero, y se trata como ticket.
 - El aviso "no soportado" que Meta manda junto con un álbum no contesta nada.
+  Espera hasta **30 s** a que lleguen fotos (revisando cada 5 s, y contando
+  las de los 30 s anteriores) antes de decir "esa foto no me llegó". Con 8 s,
+  un chofer con mala señal recibió ese aviso y luego sus 3 fotos entraron bien
+  (diciembre de 2026). El tope es el límite de ~45 s de la función.
 - **La tanda es una carga** (`capturasLigado.juntarTanda`). Al reclamarla, con
   todas sus fotos ya guardadas, si trae un solo número de vale, sus tickets,
   tableros y otras fotos del vale donde el folio no se ve lo toman (antes esa
