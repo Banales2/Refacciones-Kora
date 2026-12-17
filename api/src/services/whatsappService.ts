@@ -5,7 +5,7 @@ import * as capturasService from './capturasService'
 import * as capturasRepo from '../repositories/capturasRepo'
 import * as whatsappRepo from '../repositories/whatsappRepo'
 import { numeroDeVale } from '../shared/vales'
-import { atarTablero, juntarTableros, juntarTanda } from './capturasLigado'
+import { atarTablero, juntarTableros, juntarTanda, HORAS_TABLERO } from './capturasLigado'
 import type { Captura, CorreccionCaptura } from '../repositories/capturasRepo'
 import * as conductoresService from './conductoresService'
 import { anthropic, modelo, MEDIA_TYPES, type MediaType } from './lecturaTicketService'
@@ -203,6 +203,33 @@ async function aplicarKmSuelto(tel: string, km: number): Promise<string> {
     : `Anotado ✏️ km ${n(km)} para tu ticket.`
 }
 
+/**
+ * Un km del chofer. Si su última foto es un ticket al que le falta el km y ya
+ * pasó la ventana en que un km suelto se junta con su ticket (HORAS_TABLERO),
+ * es la respuesta al "Falta: el km" de esa carga: se le pone directo, a ella y
+ * a los otros tanques de su vale. Antes se guardaba como km suelto, que ya no
+ * se juntaba con nada: el chofer mandó fotos un día, contestó el km al otro,
+ * se le dijo "Anotado" y el km nunca llegó a la bandeja (diciembre de 2026).
+ * Si no, km suelto: el ticket es reciente o todavía no llega.
+ */
+async function aplicarKm(tel: string, km: number, ultima: Captura | null): Promise<string> {
+  const horasDesde = ultima ? (Date.now() - new Date(ultima.creado_en).getTime()) / 3_600_000 : 0
+  if (!ultima || !esTicket(ultima) || lecturaEfectiva(ultima).kilometraje != null || horasDesde <= HORAS_TABLERO) {
+    return aplicarKmSuelto(tel, km)
+  }
+  const vale = numeroDeVale(ultima.vale_numero)
+  const carga = (await capturasRepo.findPendientes()).filter((c) => c.origen === 'whatsapp' && c.telefono === tel
+    && esTicket(c) && lecturaEfectiva(c).kilometraje == null
+    && (c.id === ultima.id || (!!vale && numeroDeVale(c.vale_numero) === vale)))
+  for (const c of carga) {
+    await capturasService.corregir(c.id, { kilometraje: Math.round(km * 10) / 10 }, { sucursalId: null })
+  }
+  const l = lecturaEfectiva(ultima)
+  const deCuando = l.fecha ? ` del ${l.fecha}` : ''
+  return `Anotado ✏️ km ${nKm(km)} para tu ticket${deCuando}`
+    + `${ultima.vale_folio ? ` (vale ${ultima.vale_folio})` : ''}. La oficina lo verá al revisar.`
+}
+
 // ── Lo que le falta a la foto ───────────────────────────────────────────────
 //
 // Un número solo ("38968") se toma como el dato que falta, pero SOLO si falta
@@ -232,7 +259,8 @@ function faltantes(c: Captura): Faltante[] {
 
 // La única pregunta que el bot hace SIN una foto de ticket detrás: el km de un
 // tablero que no se pudo leer. Mientras esté en pie, un número solo es ese km.
-const preguntoKm = new Map<string, number>()
+// Vive en la base (`whatsappRepo.anotarPreguntaKm`): en memoria, la respuesta
+// caía en otra instancia, que no sabía de la pregunta.
 const MINUTOS_PREGUNTA = 30
 
 /** "38968", "38,968", "38 968": el número, o null si el texto trae algo más. */
@@ -247,14 +275,17 @@ function numeroSolo(texto: string): number | null {
   return Number.isFinite(v) && v > 0 ? v : null
 }
 
-/** Un número solo: a qué dato va, o qué preguntarle. Devuelve la respuesta para el chofer. */
+/**
+ * Un número solo: a qué dato va, o qué preguntarle. `reciente` es su última
+ * foto pendiente (48 h), la misma que corregiría un texto con nombre: un
+ * "38968" al día siguiente, cuando solo faltaba el km, es ese km.
+ * Devuelve la respuesta para el chofer.
+ */
 async function atenderNumeroSolo(
   tel: string, valor: number, reciente: Captura | null, texto: string,
 ): Promise<string> {
-  const pidioKm = (preguntoKm.get(tel) ?? 0) > Date.now()
-  if (pidioKm) {
-    preguntoKm.delete(tel)
-    return aplicarKmSuelto(tel, valor)
+  if (await whatsappRepo.tomarPreguntaKm(tel, MINUTOS_PREGUNTA)) {
+    return aplicarKm(tel, valor, reciente)
   }
   if (!reciente) {
     return `¿Qué dato es ${valor}? Escríbelo así: "km ${valor}". ${AYUDA}`
@@ -268,7 +299,7 @@ async function atenderNumeroSolo(
     return `¿Qué dato es ${valor}? Escríbelo con su nombre, por ejemplo: "km ${valor}" o "litros ${valor}".`
   }
   const campo = f[0]
-  if (campo === 'km') return aplicarKmSuelto(tel, valor)
+  if (campo === 'km') return aplicarKm(tel, valor, reciente)
   const cambios: CorreccionCaptura =
     // El vale tal como lo escribió: "0106", no 106.
     campo === 'vale'   ? { vale_folio: texto.replace(/\D/g, '').slice(0, 30) }
@@ -282,6 +313,56 @@ async function atenderNumeroSolo(
 const AYUDA =
   'Mándame la foto del ticket de la bomba y la del vale (pueden ir juntas en una foto). '
   + 'Si un dato que te leí está mal, contéstame con el correcto, por ejemplo: "km 205830".'
+
+// ── No contestar de más ─────────────────────────────────────────────────────
+//
+// Tras mandar su carga, muchos choferes escriben "Todo bien", "Gracias",
+// "Buena noche": cada uno recibía la ayuda completa, tres veces seguidas
+// (diciembre de 2026). La cortesía no se contesta, y la ayuda sale a lo más
+// una vez cada MINUTOS_AYUDA (contado en la base, entre instancias).
+const MINUTOS_AYUDA = 30
+
+/** Manda la ayuda (u otro texto genérico) si no se le mandó hace poco. */
+async function mandarAyuda(tel: string, texto = AYUDA): Promise<void> {
+  if (await whatsappRepo.tomarTurnoAyuda(tel, MINUTOS_AYUDA)) {
+    await enviarTexto(tel, texto)
+  } else {
+    anotar('silencio', `Ayuda a ${finDe(tel)}: ya se le mandó hace menos de ${MINUTOS_AYUDA} min`)
+  }
+}
+
+/**
+ * Gracias, saludo, despedida, "ok", un emoji o un sticker. Si tiene fotos en la
+ * bandeja ya sabe usar el bot: no se contesta. Si no, puede ser su primer
+ * "hola": se le manda la ayuda (una vez).
+ */
+async function atenderCortesia(tel: string, ultima: Captura | null): Promise<void> {
+  if (ultima) {
+    anotar('silencio', `Cortesía de ${finDe(tel)}: no se contesta`)
+    return
+  }
+  await mandarAyuda(tel)
+}
+
+const PALABRAS_CORTESIA = new Set((
+  'gracias gracia grax grs muchas mil muchisimas ok okay oki okey va vale sale listo perfecto excelente '
+  + 'bien todo esta muy buenas buena buenos buen noche noches tarde tardes dia dias igualmente enterado '
+  + 'de acuerdo si hola que tal saludos jefe jefa lic bendiciones feliz descanse descansa hasta luego '
+  + 'manana bye adios orale simon chido gusto un el la a y le les por su igual'
+).split(' '))
+
+/**
+ * ¿Es solo cortesía? Sin pasar por el modelo: palabras de una lista corta
+ * ("todo bien", "gracias", "buena noche"), o solo emojis y signos. Lo que traiga
+ * cualquier otra palabra o un número va al modelo.
+ */
+export function esCortesia(texto: string): boolean {
+  const palabras = texto.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9\s]/g, ' ').split(/\s+/).filter(Boolean)
+  if (!palabras.length) return true
+  return palabras.length <= 8 && palabras.every((p) =>
+    PALABRAS_CORTESIA.has(p) || PALABRAS_CORTESIA.has(p.replace(/(.)\1+/g, '$1')) || /^(j[aeij])+j?$/.test(p))
+}
 
 async function atenderMensaje(m: MensajeWa): Promise<void> {
   const tel = telefonoMx(m.from)
@@ -331,7 +412,11 @@ async function atenderMensaje(m: MensajeWa): Promise<void> {
       + '"ver una vez"). Mándala otra vez como foto normal.')
     return
   }
-  await enviarTexto(tel, `Solo puedo recibir fotos y texto. ${AYUDA}`)
+  // Una reacción (👍 a la respuesta del bot) no se contesta nunca; un sticker
+  // es cortesía.
+  if (m.type === 'reaction') return
+  if (m.type === 'sticker') return atenderCortesia(tel, await capturasRepo.findUltimaDeTelefono(tel))
+  await mandarAyuda(tel, `Solo puedo recibir fotos y texto. ${AYUDA}`)
 }
 
 // ── Una sola respuesta por tanda, coordinada en la base ─────────────────────
@@ -460,7 +545,9 @@ async function procesarFoto(tel: string, conductorId: number, mediaId: string): 
   } catch (err) {
     if (err instanceof FotoDeTablero) {
       if (err.km == null) {
-        preguntoKm.set(tel, Date.now() + MINUTOS_PREGUNTA * 60_000)
+        // Si no se puede anotar, el chofer todavía puede escribir "km 38968".
+        await whatsappRepo.anotarPreguntaKm(tel).catch((e) =>
+          anotar('error', `Pregunta de km a ${finDe(tel)}: ${(e as Error)?.message ?? e}`))
         return { nota: `${FOTO} es del tablero, pero salió movida o con reflejo y no leí el km.` }
       }
       return { nota: await aplicarKmSuelto(tel, err.km) }
@@ -482,6 +569,13 @@ async function procesarFoto(tel: string, conductorId: number, mediaId: string): 
   }
 }
 
+/**
+ * Cómo se corrige, con ejemplos: un chofer que nunca lo ha hecho no sabe que
+ * basta con el nombre del dato y el número.
+ */
+const COMO_CORREGIR = 'Si algo está mal, contéstame con el nombre del dato y el número correcto. Por ejemplo:\n'
+  + 'km 205830\nlitros 116.3\nimporte 2450.50\nvale 0020'
+
 const n = (x: number, dec = 0) => x.toLocaleString('es-MX', { minimumFractionDigits: dec, maximumFractionDigits: dec })
 
 /** El km como lo marca el tablero: con su decimal si lo trae (722,284.7). */
@@ -502,6 +596,9 @@ const esTicket = (c: Captura) => {
 async function resumenDeTanda(tel: string, ids: number[], notas: string[]): Promise<string> {
   const tanda = await capturasRepo.findByIds(ids)
   const lineas: string[] = []
+  // La carga trae todo (ticket, km y vale): el cierre lleva el ejemplo de cómo
+  // corregir. Si falta algo, el renglón "Falta:" ya trae el formato.
+  let completa = false
   if (tanda.length) {
     // La carga: las de la tanda, más las pendientes del chofer con el mismo vale.
     const vales = new Set(tanda.map((c) => numeroDeVale(c.vale_numero)).filter(Boolean))
@@ -552,9 +649,11 @@ async function resumenDeTanda(tel: string, ids: number[], notas: string[]): Prom
     }
     if (!conVale && (tickets.length || (!kmSuelto && !kmAtado))) falta.push('el vale ("vale 0020")')
     if (falta.length) lineas.push(`Falta: ${falta.join(' y ')}.`)
+    completa = !falta.length && tickets.length > 0
   }
   for (const nota of notas) lineas.push(nota)
-  if (tanda.length) lineas.push('Si algo está mal, contéstame con el dato correcto.')
+  if (completa) lineas.push(COMO_CORREGIR)
+  else if (tanda.length) lineas.push('Si algo está mal, contéstame con el dato correcto.')
   return lineas.filter(Boolean).join('\n')
 }
 
@@ -563,7 +662,11 @@ async function resumenDeTanda(tel: string, ids: number[], notas: string[]): Prom
 // Textos como "" y números como null cuando no se mencionan: así el esquema
 // queda bajo el límite de campos con dos tipos de las salidas estructuradas.
 const CorreccionModelo = z.object({
-  es_correccion: z.boolean().describe('true si el mensaje corrige o agrega algún dato de la carga'),
+  intencion: z.enum(['correccion', 'cortesia', 'estado', 'otro']).describe(
+    'correccion: corrige o agrega algún dato de la carga. '
+    + 'cortesia: agradece, saluda, se despide, confirma que todo está bien o no dice nada que pida respuesta. '
+    + 'estado: pregunta si su foto o carga ya quedó o llegó. '
+    + 'otro: pregunta cómo usar el bot o algo distinto.'),
   litros: z.number().nullable(),
   importe: z.number().nullable().describe('Total en pesos'),
   kilometraje: z.number().nullable(),
@@ -578,10 +681,13 @@ const CorreccionModelo = z.object({
 async function atenderTexto(tel: string, texto: string): Promise<void> {
   const captura = await capturasRepo.findUltimaDeTelefono(tel)
 
+  // "Gracias", "Todo bien", "Buena noche": ni modelo ni respuesta.
+  if (esCortesia(texto)) return atenderCortesia(tel, captura)
+
   // Un número solo: va al dato que falta, si falta uno. No pasa por el modelo.
   const valor = numeroSolo(texto)
   if (valor != null) {
-    await enviarTexto(tel, await atenderNumeroSolo(tel, valor, deLasUltimasHoras(captura), texto))
+    await enviarTexto(tel, await atenderNumeroSolo(tel, valor, captura, texto))
     return
   }
 
@@ -604,12 +710,24 @@ async function atenderTexto(tel: string, texto: string): Promise<void> {
     system: `Un chofer de Transportes Kora mandó la foto de un ticket de combustible y ahora escribe por WhatsApp. `
       + `Si corrige o agrega datos de esa carga, extráelos; deja vacío (o null) lo que no mencione. `
       + `"km", "kilometraje" u "odómetro" es el kilometraje. Hoy es ${fechaMexico()}. ${contexto} `
-      + `Si solo saluda, agradece o pregunta algo, es_correccion es false.`,
+      + `Si solo saluda, agradece, se despide o dice que todo está bien, es cortesia y no corrección.`,
     messages: [{ role: 'user', content: texto.slice(0, 1000) }],
   })
   const k = r.parsed_output
-  if (r.stop_reason === 'refusal' || !k || !k.es_correccion) {
-    await enviarTexto(tel, AYUDA)
+  if (r.stop_reason === 'refusal' || !k) {
+    await mandarAyuda(tel)
+    return
+  }
+  if (k.intencion === 'cortesia') return atenderCortesia(tel, captura)
+  if (k.intencion === 'estado') {
+    await enviarTexto(tel, captura
+      ? `Sí, tu carga ya está en la oficina para revisarla. ${COMO_CORREGIR}`
+      : 'No tengo fotos tuyas pendientes de revisar: lo que mandaste antes ya lo revisó la oficina. '
+        + 'Si mandaste una hace poco y no te contesté, mándala otra vez.')
+    return
+  }
+  if (k.intencion !== 'correccion') {
+    await mandarAyuda(tel)
     return
   }
 
@@ -635,7 +753,7 @@ async function atenderTexto(tel: string, texto: string): Promise<void> {
   const reciente = deLasUltimasHoras(captura)
   const yaTeniaKm = reciente != null && lecturaEfectiva(reciente).kilometraje != null
   if (soloKm && cambios.kilometraje != null && !yaTeniaKm) {
-    await enviarTexto(tel, await aplicarKmSuelto(tel, cambios.kilometraje))
+    await enviarTexto(tel, await aplicarKm(tel, cambios.kilometraje, captura))
     return
   }
   if (!captura) {

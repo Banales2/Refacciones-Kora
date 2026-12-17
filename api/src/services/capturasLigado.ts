@@ -341,7 +341,7 @@ async function fusionar(quedaId: number, otra: Captura, pendientes: Captura[]): 
 // instancias y el ticket puede caer en otra.
 
 /** Qué tan lejos en el tiempo pueden estar el tablero y su ticket. */
-const HORAS_TABLERO = 2
+export const HORAS_TABLERO = 2
 
 function horas(a: string | Date, b: string | Date): number {
   return Math.abs(new Date(a).getTime() - new Date(b).getTime()) / 3_600_000

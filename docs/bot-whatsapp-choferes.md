@@ -76,7 +76,10 @@ Azure las reparte entre instancias, así que **la tanda se coordina en la base**
 
 - **Foto** (como imagen, o como documento si es imagen): entra a la bandeja con
   `origen = whatsapp`, el teléfono y el chofer. Contesta litros, importe,
-  despacho, fecha, km y vale leídos.
+  despacho, fecha, km y vale leídos. Si la carga está completa (ticket, km y
+  vale), cierra con ejemplos de cómo corregir ("km 205830", "litros 116.3",
+  "importe 2450.50", "vale 0020"): un chofer nuevo no sabe que basta el nombre
+  del dato y el número. Si falta algo, el renglón "Falta:" ya trae el formato.
   - La misma foto otra vez: "Esa foto ya la tenía".
   - No es ticket, vale ni tablero: le dice **cuál** foto fue y qué se ve
     ("La segunda foto (una llanta) no parece ticket, vale ni tablero…"), que
@@ -101,10 +104,30 @@ Azure las reparte entre instancias, así que **la tanda se coordina en la base**
     relee la foto del tablero; si la relectura falla, queda la de Haiku.
   - Se guarda en la base como captura de tablero y se junta con el ticket de
     ese chofer sin km más cercano en 2 horas, llegue antes o después.
+  - **Pasadas esas 2 horas**, si la última foto del chofer (48 h) es un ticket
+    sin km, el km es la respuesta a su "Falta: el km" y se le pone directo
+    como corrección, a él y a los otros tanques de su vale (`aplicarKm`).
+    Antes se guardaba como km suelto que ya no se juntaba con nada: el chofer
+    mandó fotos un día, contestó el km al siguiente, el bot le dijo "Anotado"
+    y el km nunca llegó a la bandeja (diciembre de 2026). Lo mismo con un
+    número solo ("205830") cuando lo único que faltaba era el km.
+  - Si un tablero salió ilegible, el bot pregunta el km y durante 30 min un
+    número solo es ese km. La pregunta se guarda en `whatsapp_mensajes`
+    (`tipo = 'pregunta_km'`), no en memoria: la respuesta casi siempre cae en
+    otra instancia.
   - En la oficina, una foto del tablero en la bandeja no se guarda (no es una
     carga): avisa el km para capturarlo al revisar. En el formulario de
     recarga, "Leer foto" con el tablero llena el km.
-- **Saludo o pregunta**: contesta cómo usarlo.
+- **Cortesía** ("Todo bien", "Gracias", "Buena noche", "ok", emojis, stickers):
+  si el chofer tiene fotos en la bandeja, **no se contesta**. Las más comunes
+  se reconocen con una lista de palabras (`esCortesia`), sin pasar por el
+  modelo; las demás las clasifica el modelo (`intencion = cortesia`). Una
+  reacción (👍) nunca se contesta. Antes cada una recibía la ayuda completa:
+  tres mensajes seguidos tras una carga (diciembre de 2026).
+- **"¿Ya quedó?"** (`intencion = estado`): le dice si su carga está en la bandeja.
+- **Pregunta u otra cosa**: contesta cómo usarlo, pero **a lo más una vez cada
+  30 min** (`tomarTurnoAyuda`, en `whatsapp_mensajes` con `tipo = 'ayuda'`,
+  para que valga entre instancias). Lo mismo con audios, videos o ubicaciones.
 - **Teléfono desconocido**: contesta que pida en la oficina que lo den de alta.
   No se guarda nada.
 

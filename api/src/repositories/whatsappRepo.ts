@@ -71,6 +71,57 @@ export async function reclamarTanda(
   return r.recordset.sort((a, b) => new Date(a.recibido_en).getTime() - new Date(b.recibido_en).getTime())
 }
 
+/**
+ * El bot le preguntó el km de un tablero que no pudo leer: mientras la
+ * pregunta esté en pie, un número solo es ese km. En la base y no en memoria:
+ * la respuesta del chofer casi nunca cae en la instancia que preguntó.
+ */
+export async function anotarPreguntaKm(telefono: string): Promise<void> {
+  const pool = await getPool()
+  await pool.request()
+    .input('mid', sql.NVarChar(200), `pregunta_km:${telefono}:${Date.now()}:${Math.random().toString(36).slice(2)}`)
+    .input('tel', sql.Char(10), telefono)
+    .query(`INSERT INTO whatsapp_mensajes (mensaje_id, telefono, tipo, terminado_en)
+            VALUES (@mid, @tel, 'pregunta_km', SYSUTCDATETIME())`)
+}
+
+/**
+ * ¿Hay una pregunta de km en pie (de los últimos `minutos`)? Si sí, la da por
+ * contestada en el mismo UPDATE: dos mensajes a la vez no la usan los dos.
+ */
+export async function tomarPreguntaKm(telefono: string, minutos: number): Promise<boolean> {
+  const pool = await getPool()
+  const r = await pool.request()
+    .input('tel', sql.Char(10), telefono)
+    .input('min', sql.Int, minutos)
+    .query(`UPDATE whatsapp_mensajes SET respondido_en = SYSUTCDATETIME()
+            OUTPUT INSERTED.id
+            WHERE telefono = @tel AND tipo = 'pregunta_km' AND respondido_en IS NULL
+              AND recibido_en >= DATEADD(minute, -@min, SYSUTCDATETIME())`)
+  return r.recordset.length > 0
+}
+
+/**
+ * ¿Le toca la ayuda a este teléfono? Sí, si no se le mandó en los últimos
+ * `minutos`; y si le toca, queda anotada en el mismo paso. Los bloqueos hacen
+ * que dos mensajes a la vez ("Todo bien" y "Gracias", cada uno en su
+ * instancia) no se lleven los dos el turno.
+ */
+export async function tomarTurnoAyuda(telefono: string, minutos: number): Promise<boolean> {
+  const pool = await getPool()
+  const r = await pool.request()
+    .input('mid', sql.NVarChar(200), `ayuda:${telefono}:${Date.now()}:${Math.random().toString(36).slice(2)}`)
+    .input('tel', sql.Char(10), telefono)
+    .input('min', sql.Int, minutos)
+    .query(`INSERT INTO whatsapp_mensajes (mensaje_id, telefono, tipo, terminado_en, respondido_en)
+            SELECT @mid, @tel, 'ayuda', SYSUTCDATETIME(), SYSUTCDATETIME()
+            WHERE NOT EXISTS (
+              SELECT 1 FROM whatsapp_mensajes WITH (UPDLOCK, HOLDLOCK)
+              WHERE telefono = @tel AND tipo = 'ayuda'
+                AND recibido_en >= DATEADD(minute, -@min, SYSUTCDATETIME()))`)
+  return r.rowsAffected[0] > 0
+}
+
 /** ¿Llegó alguna foto de este teléfono desde `desde`? (avisos "no soportados" de un álbum) */
 export async function llegoFotoDesde(telefono: string, desde: Date): Promise<boolean> {
   const pool = await getPool()
