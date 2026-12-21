@@ -231,6 +231,32 @@ ningún log: sólo el 404.
 Regla útil: **un 404 en `/.auth/me` significa configuración de autenticación
 rechazada**, nunca un problema del proveedor de identidad.
 
+### El secreto de Entra caduca
+
+`ENTRA_CLIENT_SECRET` es un secreto del registro de la aplicación en Entra
+(client ID `264f4686-3d5a-4c51-8271-799f5290fc03`) y **vence** (por defecto,
+180 días). Venció el 2026-12-21, unos cinco meses después de montar la
+autenticación.
+
+**Síntoma:** Microsoft dice "Signed in" y vuelve a la pantalla de elegir cuenta,
+en bucle, también en incógnito. `/.auth/me` sigue contestando 200. En Network
+(con *Preserve log*), `POST /.auth/login/aad/callback` responde **302 de vuelta
+a `login.microsoftonline.com`** con la cookie `RedirectCount=1`: SWA recibió el
+código pero no pudo canjearlo, y reintenta.
+
+**Arreglo:** Entra ID → App registrations → esa app → Certificates & secrets →
+nuevo secreto; copiar el **Value** (no el Secret ID), que sólo se muestra al
+crearlo.
+
+**Trampa de Key Vault:** si la variable es una referencia
+`@Microsoft.KeyVault(SecretUri=...)` **sin versión**, actualizar el secreto en
+el vault no basta: SWA guarda en caché el valor resuelto hasta 24 horas y sigue
+usando el vencido. Usar una referencia **con versión** (el Secret Identifier
+completo): al cambiar el texto de la variable se vuelve a leer en el acto. El
+costo es que cada rotación obliga a editar también la variable.
+
+Al rotarlo, anotar aquí la nueva fecha de vencimiento.
+
 ### Registro de la aplicación en Entra
 
 En Entra ID → App registrations → Authentication:
