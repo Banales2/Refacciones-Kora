@@ -142,6 +142,9 @@ app.http('capturas-aprobar', {
       const data = AprobarSchema.parse(await req.json())
       const alcance = await alcanceDe(user)
       await exigirVehiculo(data.vehiculo_id, alcance)
+      // Si al revisar se cambió la unidad, el vale pasa a esa: va a la bitácora
+      // como edición del vale, igual que en `recarga-create`.
+      const valeAntes = data.recarga.corregir_vale ? await capturar('vales_gasolina', data.recarga.vale_id) : null
       const creada = await service.aprobar(data.captura_ids, data.vehiculo_id, data.recarga, user.userDetails, alcance)
       await audit({
         user,
@@ -155,6 +158,21 @@ app.http('capturas-aprobar', {
         },
         ipAddress: getClientIp(req),
       })
+      if (valeAntes) {
+        const valeDespues = await capturar('vales_gasolina', data.recarga.vale_id)
+        if (JSON.stringify(valeAntes) !== JSON.stringify(valeDespues)) {
+          await audit({
+            user,
+            accion: 'EDITAR',
+            tabla: 'vales_gasolina',
+            registroId: data.recarga.vale_id,
+            antes: valeAntes,
+            despues: valeDespues,
+            detalles: { por_recarga: creada.id },
+            ipAddress: getClientIp(req),
+          })
+        }
+      }
       return { status: 201, jsonBody: { data: creada } }
     } catch (err) { return handleError(err, ctx) }
   },

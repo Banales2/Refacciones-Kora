@@ -5,7 +5,8 @@ import * as capturasService from './capturasService'
 import * as capturasRepo from '../repositories/capturasRepo'
 import * as whatsappRepo from '../repositories/whatsappRepo'
 import { numeroDeVale } from '../shared/vales'
-import { atarTablero, juntarTableros, juntarTanda, HORAS_TABLERO } from './capturasLigado'
+import { atarTablero, juntarTableros, juntarTanda } from './capturasLigado'
+import { cargaDe, esTicket, repartir } from './capturasCarga'
 import type { Captura, CorreccionCaptura } from '../repositories/capturasRepo'
 import * as conductoresService from './conductoresService'
 import { anthropic, modelo, MEDIA_TYPES, type MediaType } from './lecturaTicketService'
@@ -184,50 +185,123 @@ export async function procesarAviso(cuerpo: unknown): Promise<void> {
 // (`capturasLigado.juntarTableros`): el km va al ticket de ese chofer que no lo
 // traiga, llegue antes o después. Antes vivía en memoria y se perdía: la API
 // corre en varias instancias y se reinicia.
-const HORAS_KM_SUELTO = 6
 
-/** El ticket reciente al que se refiere una corrección, o null. */
-function deLasUltimasHoras(c: Captura | null): Captura | null {
-  if (!c) return null
-  const hace = (Date.now() - new Date(c.creado_en).getTime()) / 3_600_000
-  return hace <= HORAS_KM_SUELTO ? c : null
+/**
+ * Un km escrito cuando la carga ya tenía el suyo: hasta estas horas después de
+ * la última foto es una corrección. Más tarde puede ser ya el de la siguiente
+ * carga, salvo que diga que corrige.
+ */
+const HORAS_KM_CORRIGE = 6
+const DICE_CORREGIR = /\b(corrig|correg|correc|era\b|estaba|equivoc|mal\b)/i
+
+/** La carga de la que habla el chofer cuando escribe: su última foto y las que van con ella. */
+interface CargaChofer { ultima: Captura; fotos: Captura[] }
+
+async function cargaDelChofer(tel: string): Promise<CargaChofer | null> {
+  const ultima = await capturasRepo.findUltimaDeTelefono(tel)
+  if (!ultima) return null
+  const [pendientes, tanda] = await Promise.all([
+    capturasRepo.findPendientes(), whatsappRepo.capturasDeSuTanda(tel, ultima.id),
+  ])
+  return { ultima, fotos: cargaDe(ultima, pendientes, new Set(tanda)) }
 }
+
+const sinKm = (c: Captura) => lecturaEfectiva(c).kilometraje == null
 
 /** Guarda un km suelto y lo junta con su ticket. Devuelve la respuesta. */
 async function aplicarKmSuelto(tel: string, km: number): Promise<string> {
   const c = await capturasService.crearKmSuelto(tel, null, km)
   const ahora = await capturasRepo.findById(c.id)
-  const esperando = ahora?.estado === 'pendiente' && !ahora.vale_numero
+  const esperando = ahora?.estado === 'pendiente' && !ahora.vale_numero && ahora.lectura.junto_a == null
   return esperando
-    ? `Anotado ✏️ km ${n(km)}. Se lo pongo al ticket que me mandes.`
-    : `Anotado ✏️ km ${n(km)} para tu ticket.`
+    ? `Anotado ✏️ km ${nKm(km)}. Se lo pongo al ticket que me mandes.`
+    : `Anotado ✏️ km ${nKm(km)} para tu ticket.`
 }
 
 /**
- * Un km del chofer. Si su última foto es un ticket al que le falta el km y ya
- * pasó la ventana en que un km suelto se junta con su ticket (HORAS_TABLERO),
- * es la respuesta al "Falta: el km" de esa carga: se le pone directo, a ella y
- * a los otros tanques de su vale. Antes se guardaba como km suelto, que ya no
- * se juntaba con nada: el chofer mandó fotos un día, contestó el km al otro,
- * se le dijo "Anotado" y el km nunca llegó a la bandeja (diciembre de 2026).
- * Si no, km suelto: el ticket es reciente o todavía no llega.
+ * Un km del chofer, para la carga de su última foto o para un ticket que
+ * todavía no llega:
+ *   - Si a algún ticket de la carga le falta, es la respuesta al "Falta: el
+ *     km". Va a todos sus tickets, aunque sea al día siguiente.
+ *   - Si ya lo tenían, `corrige` dice si es una corrección. Si no, es el km del
+ *     siguiente ticket: se guarda suelto y se le dice cómo corregir el otro.
+ *   - Sin ticket en la carga, suelto.
  */
-async function aplicarKm(tel: string, km: number, ultima: Captura | null): Promise<string> {
-  const horasDesde = ultima ? (Date.now() - new Date(ultima.creado_en).getTime()) / 3_600_000 : 0
-  if (!ultima || !esTicket(ultima) || lecturaEfectiva(ultima).kilometraje != null || horasDesde <= HORAS_TABLERO) {
-    return aplicarKmSuelto(tel, km)
+async function aplicarKm(tel: string, km: number, carga: CargaChofer | null, corrige: boolean): Promise<string> {
+  const tickets = carga?.fotos.filter(esTicket) ?? []
+  if (!carga || !tickets.length) return aplicarKmSuelto(tel, km)
+  if (!corrige && !tickets.some(sinKm)) {
+    return `${await aplicarKmSuelto(tel, km)}\n`
+      + `Si era para corregir tu carga${describir(carga)}, contéstame "corregir km ${km}".`
   }
-  const vale = numeroDeVale(ultima.vale_numero)
-  const carga = (await capturasRepo.findPendientes()).filter((c) => c.origen === 'whatsapp' && c.telefono === tel
-    && esTicket(c) && lecturaEfectiva(c).kilometraje == null
-    && (c.id === ultima.id || (!!vale && numeroDeVale(c.vale_numero) === vale)))
-  for (const c of carga) {
-    await capturasService.corregir(c.id, { kilometraje: Math.round(km * 10) / 10 }, { sucursalId: null })
+  return corregirCarga(tel, carga, { kilometraje: Math.round(km * 10) / 10 })
+}
+
+/** " del 2026-12-22 (vale SV-0020)": para que sepa de qué carga se habla. */
+function describir({ fotos }: CargaChofer): string {
+  const fecha = fotos.filter(esTicket).map((c) => lecturaEfectiva(c).fecha).find(Boolean)
+  const vale = fotos.find((c) => c.vale_folio)?.vale_folio ?? fotos.find((c) => c.vale_numero)?.vale_numero
+  return (fecha ? ` del ${fecha}` : '') + (vale ? ` (vale ${vale})` : '')
+}
+
+/**
+ * Corrige la carga completa, cada dato en la foto que le toca (`repartir`), y
+ * devuelve la respuesta: solo dice "Anotado" de lo que sí se guardó.
+ */
+async function corregirCarga(
+  tel: string, carga: CargaChofer, cambios: CorreccionCaptura, ticket = 0,
+): Promise<string> {
+  const r = repartir(carga.fotos, carga.ultima, cambios, ticket)
+  for (const [id, k] of r.porCaptura) {
+    try {
+      await capturasService.corregir(id, k, { sucursalId: null })
+    } catch (err) {
+      // Al ligar una foto, otra igual pudo descartarse por repetida: lo demás
+      // sigue. Si la oficina ya resolvió la carga, se le dice.
+      if (!(err instanceof ConflictError)) throw err
+      if (!(await capturasRepo.findByIds([...r.porCaptura.keys()])).some((c) => c.estado === 'pendiente')) {
+        return 'Esa carga ya la revisó la oficina: avísales a ellos del cambio.'
+      }
+    }
   }
-  const l = lecturaEfectiva(ultima)
-  const deCuando = l.fecha ? ` del ${l.fecha}` : ''
-  return `Anotado ✏️ km ${nKm(km)} para tu ticket${deCuando}`
-    + `${ultima.vale_folio ? ` (vale ${ultima.vale_folio})` : ''}. La oficina lo verá al revisar.`
+  // El mismo km pudo haberse guardado antes como suelto: ya no debe caerle al
+  // ticket que sigue.
+  if (r.aplicados.kilometraje != null) await quitarKmSuelto(tel, r.aplicados.kilometraje)
+
+  const lineas: string[] = []
+  const { nota, ...datos } = r.aplicados
+  const dichos = Object.entries(datos).map(([campo, v]) =>
+    campo === 'vale_folio' ? `vale: ${v}` : campo === 'kilometraje' ? `km ${nKm(v as number)}` : `${campo}: ${v}`)
+  if (dichos.length || nota) {
+    lineas.push(`Anotado ✏️ ${dichos.join(', ') || 'tu nota'} para tu carga${describir(carga)}. `
+      + 'La oficina lo verá al revisar.')
+  }
+  if (cambios.vale_folio) {
+    const ligada = (await capturasRepo.findByIds(carga.fotos.map((c) => c.id))).find((c) => c.vale_folio)
+    if (ligada) lineas.push(`Vale ${ligada.vale_folio} ligado.`)
+  }
+  if (r.kmSuelto != null) lineas.push(await aplicarKmSuelto(tel, r.kmSuelto))
+  if (r.pendiente === 'sin_ticket') {
+    lineas.push('Todavía no tengo la foto del ticket de esa carga: mándamela y ahí corregimos sus datos.')
+  }
+  if (r.pendiente === 'cual_ticket') {
+    const dato = cambios.litros != null ? `litros ${cambios.litros}`
+      : cambios.importe != null ? `importe ${cambios.importe}`
+      : cambios.despacho != null ? `despacho ${cambios.despacho}` : `hora ${cambios.hora}`
+    lineas.push('Tu carga trae varios tickets. ¿De cuál es?',
+      ...renglonesDeTickets(carga.fotos.filter(esTicket)), `Contéstame, por ejemplo: "ticket 2 ${dato}".`)
+  }
+  return lineas.join('\n')
+}
+
+/** Descarta el km escrito que esperaba ticket, si resultó ser una corrección. */
+async function quitarKmSuelto(tel: string, km: number): Promise<void> {
+  for (const c of await capturasRepo.findPendientes()) {
+    if (c.origen === 'whatsapp' && c.telefono === tel && c.lectura.contenido === 'tablero' && !c.tiene_foto
+      && !c.vale_numero && c.lectura.junto_a == null && lecturaEfectiva(c).kilometraje === km) {
+      await capturasRepo.descartar(c.id, 'El km era una corrección de otra carga', 'sistema')
+    }
+  }
 }
 
 // ── Lo que le falta a la foto ───────────────────────────────────────────────
@@ -243,17 +317,18 @@ const EJEMPLO_FALTANTE: Record<Faltante, string> = {
   km: '"km 38968"', vale: '"vale 0106"', litros: '"litros 38.76"', importe: '"importe 929.85"',
 }
 
-/** Lo que el bot le pidió (o le pediría) a esta foto. */
-function faltantes(c: Captura): Faltante[] {
-  const l = lecturaEfectiva(c)
-  const traeTicket = l.litros != null || l.importe != null
+/**
+ * Lo que el bot le pidió (o le pediría) a esta carga; lo mismo que su "Falta:".
+ * Sin ticket no se cuenta nada: un número solo podría ser cualquier dato.
+ */
+function faltantes(fotos: Captura[]): Faltante[] {
+  const tickets = fotos.filter(esTicket)
+  if (!tickets.length) return []
   const f: Faltante[] = []
-  if (traeTicket) {
-    if (l.litros == null) f.push('litros')
-    if (l.importe == null) f.push('importe')
-    if (l.kilometraje == null) f.push('km')
-  }
-  if (!c.vale_folio && !c.vale_numero && l.contenido !== 'vale') f.push('vale')
+  if (tickets.some((c) => lecturaEfectiva(c).litros == null)) f.push('litros')
+  if (tickets.some((c) => lecturaEfectiva(c).importe == null)) f.push('importe')
+  if (fotos.every(sinKm)) f.push('km')
+  if (!fotos.some((c) => c.vale_folio || c.vale_numero)) f.push('vale')
   return f
 }
 
@@ -276,38 +351,34 @@ function numeroSolo(texto: string): number | null {
 }
 
 /**
- * Un número solo: a qué dato va, o qué preguntarle. `reciente` es su última
- * foto pendiente (48 h), la misma que corregiría un texto con nombre: un
- * "38968" al día siguiente, cuando solo faltaba el km, es ese km.
- * Devuelve la respuesta para el chofer.
+ * Un número solo: a qué dato de su última carga pendiente (48 h) va, o qué
+ * preguntarle. Un "38968" al día siguiente, cuando solo faltaba el km, es ese
+ * km. Devuelve la respuesta para el chofer.
  */
 async function atenderNumeroSolo(
-  tel: string, valor: number, reciente: Captura | null, texto: string,
+  tel: string, valor: number, carga: CargaChofer | null, texto: string,
 ): Promise<string> {
   if (await whatsappRepo.tomarPreguntaKm(tel, MINUTOS_PREGUNTA)) {
-    return aplicarKm(tel, valor, reciente)
+    return aplicarKm(tel, valor, carga, false)
   }
-  if (!reciente) {
+  if (!carga) {
     return `¿Qué dato es ${valor}? Escríbelo así: "km ${valor}". ${AYUDA}`
   }
-  const f = faltantes(reciente)
+  const f = faltantes(carga.fotos)
   if (f.length > 1) {
-    return `Me faltan varios datos de tu última foto (${f.map((x) => NOMBRE_FALTANTE[x]).join(', ')}). `
+    return `Me faltan varios datos de tu última carga (${f.map((x) => NOMBRE_FALTANTE[x]).join(', ')}). `
       + `Dime cuál es ${valor}, por ejemplo: ${f.map((x) => EJEMPLO_FALTANTE[x]).join(' o ')}.`
   }
   if (f.length === 0) {
     return `¿Qué dato es ${valor}? Escríbelo con su nombre, por ejemplo: "km ${valor}" o "litros ${valor}".`
   }
   const campo = f[0]
-  if (campo === 'km') return aplicarKm(tel, valor, reciente)
-  const cambios: CorreccionCaptura =
+  if (campo === 'km') return aplicarKm(tel, valor, carga, true)
+  return corregirCarga(tel, carga,
     // El vale tal como lo escribió: "0106", no 106.
     campo === 'vale'   ? { vale_folio: texto.replace(/\D/g, '').slice(0, 30) }
     : campo === 'litros' ? { litros: Math.round(valor * 1000) / 1000 }
-    : { importe: Math.round(valor * 100) / 100 }
-  const corregida = await capturasService.corregir(reciente.id, cambios, { sucursalId: null })
-  return `Anotado ✏️ ${NOMBRE_FALTANTE[campo]}: ${campo === 'vale' ? cambios.vale_folio : valor}.`
-    + (campo === 'vale' && corregida.vale_folio ? ` Vale ${corregida.vale_folio} ligado.` : '')
+    : { importe: Math.round(valor * 100) / 100 })
 }
 
 const AYUDA =
@@ -581,9 +652,15 @@ const n = (x: number, dec = 0) => x.toLocaleString('es-MX', { minimumFractionDig
 /** El km como lo marca el tablero: con su decimal si lo trae (722,284.7). */
 const nKm = (x: number) => n(x, Number.isInteger(x) ? 0 : 1)
 
-const esTicket = (c: Captura) => {
-  const l = lecturaEfectiva(c)
-  return l.litros != null || l.importe != null
+/** Los tickets, un renglón cada uno. Numerados si hay varios: "ticket 2 litros 116.3". */
+function renglonesDeTickets(tickets: Captura[]): string[] {
+  return tickets.map((c, i) => {
+    const l = lecturaEfectiva(c)
+    return `Ticket${tickets.length > 1 ? ` ${i + 1}` : ''}: ${l.litros != null ? `${n(l.litros, 3)} L` : '¿litros?'} · `
+      + `${l.importe != null ? `$${n(l.importe, 2)}` : '¿importe?'}`
+      + (l.despacho ? ` · desp. ${l.despacho}` : '')
+      + (l.fecha ? ` · ${l.fecha}${l.hora ? ` ${l.hora}` : ''}` : '')
+  })
 }
 
 /**
@@ -605,16 +682,11 @@ async function resumenDeTanda(tel: string, ids: number[], notas: string[]): Prom
     const otras = (await capturasRepo.findPendientes()).filter((c) => c.origen === 'whatsapp'
       && c.telefono === tel && !ids.includes(c.id) && vales.has(numeroDeVale(c.vale_numero)))
     const carga = [...tanda, ...otras]
-    const tickets = carga.filter((c) => c.estado === 'pendiente' && esTicket(c))
+    // Por id, como en `cargaDe`: "ticket 2" es el mismo aquí y al corregir.
+    const tickets = carga.filter((c) => c.estado === 'pendiente' && esTicket(c)).sort((a, b) => a.id - b.id)
 
     lineas.push(`Recibido ✅${tanda.length > 1 ? ` (${tanda.length} fotos)` : ''}`)
-    for (const c of tickets) {
-      const l = lecturaEfectiva(c)
-      lineas.push(`Ticket: ${l.litros != null ? `${n(l.litros, 3)} L` : '¿litros?'} · `
-        + `${l.importe != null ? `$${n(l.importe, 2)}` : '¿importe?'}`
-        + (l.despacho ? ` · desp. ${l.despacho}` : '')
-        + (l.fecha ? ` · ${l.fecha}${l.hora ? ` ${l.hora}` : ''}` : ''))
-    }
+    lineas.push(...renglonesDeTickets(tickets))
 
     // El km: el de los tickets (o el que les puso el tablero); si no, el que
     // trae escrito el vale.
@@ -675,11 +747,14 @@ const CorreccionModelo = z.object({
   hora: z.string().describe('HH:MM 24 h; "" si no la menciona'),
   producto: z.enum(['Diesel', 'Magna', 'Premium', '']),
   vale_folio: z.string().describe('Número de vale, ej. "SV-0020" o "0020"; "" si no lo menciona'),
+  ticket: z.number().int().describe('Si dice de cuál de los tickets de la lista habla ("ticket 2", "el segundo"): 1, 2 o 3. '
+    + '0 si no lo dice. Un número largo es un despacho, no esto'),
   nota: z.string().describe('Si explica algo que no cabe en los campos, en una frase; "" si no'),
 })
 
 async function atenderTexto(tel: string, texto: string): Promise<void> {
-  const captura = await capturasRepo.findUltimaDeTelefono(tel)
+  const carga = await cargaDelChofer(tel)
+  const captura = carga?.ultima ?? null
 
   // "Gracias", "Todo bien", "Buena noche": ni modelo ni respuesta.
   if (esCortesia(texto)) return atenderCortesia(tel, captura)
@@ -687,19 +762,20 @@ async function atenderTexto(tel: string, texto: string): Promise<void> {
   // Un número solo: va al dato que falta, si falta uno. No pasa por el modelo.
   const valor = numeroSolo(texto)
   if (valor != null) {
-    await enviarTexto(tel, await atenderNumeroSolo(tel, valor, captura, texto))
+    await enviarTexto(tel, await atenderNumeroSolo(tel, valor, carga, texto))
     return
   }
 
   // Con lo leído y lo que falta a la vista, "es 38968" o "el kilometraje
   // 38968" se entienden aunque no digan "km".
   let contexto = 'No hay una foto reciente de este chofer.'
-  if (captura) {
-    const l = lecturaEfectiva(captura)
-    const f = faltantes(captura)
-    contexto = `Lo leído de su última foto: litros ${l.litros ?? 'no leído'}, importe ${l.importe ?? 'no leído'}, `
-      + `km ${l.kilometraje ?? 'no leído'}, vale ${captura.vale_folio ?? captura.vale_numero ?? 'no leído'}, `
-      + `despacho ${l.despacho ?? 'no leído'}, fecha ${l.fecha ?? 'no leída'}. `
+  if (carga) {
+    const tickets = carga.fotos.filter(esTicket)
+    const f = faltantes(carga.fotos)
+    const km = [...tickets, ...carga.fotos].map((c) => lecturaEfectiva(c).kilometraje).find((x) => x != null)
+    const vale = carga.fotos.find((c) => c.vale_folio)?.vale_folio ?? carga.fotos.find((c) => c.vale_numero)?.vale_numero
+    contexto = `Lo leído de su última carga: ${renglonesDeTickets(tickets).join('; ') || 'aún sin ticket'}; `
+      + `km ${km ?? 'no leído'}; vale ${vale ?? 'no leído'}. `
       + (f.length ? `Le falta: ${f.map((x) => NOMBRE_FALTANTE[x]).join(', ')}. ` : 'No le falta nada. ')
       + (f.length > 1 ? 'Como falta más de un dato, un número sin decir qué es NO es corrección. ' : '')
   }
@@ -748,25 +824,20 @@ async function atenderTexto(tel: string, texto: string): Promise<void> {
     await enviarTexto(tel, 'No entendí qué dato corregir. Escríbelo así: "km 205830" o "litros 116.3".')
     return
   }
-  // Solo el km: puede llegar antes que el ticket, o ser de un ticket reciente.
+  // Solo el km: puede llegar antes que el ticket, o ser de una carga reciente.
   const soloKm = Object.keys(cambios).every((c) => c === 'kilometraje' || c === 'nota')
-  const reciente = deLasUltimasHoras(captura)
-  const yaTeniaKm = reciente != null && lecturaEfectiva(reciente).kilometraje != null
-  if (soloKm && cambios.kilometraje != null && !yaTeniaKm) {
-    await enviarTexto(tel, await aplicarKm(tel, cambios.kilometraje, captura))
+  if (soloKm && cambios.kilometraje != null) {
+    const horas = captura ? (Date.now() - new Date(captura.creado_en).getTime()) / 3_600_000 : Infinity
+    const corrige = horas <= HORAS_KM_CORRIGE || DICE_CORREGIR.test(texto)
+    await enviarTexto(tel, await aplicarKm(tel, cambios.kilometraje, carga, corrige))
     return
   }
-  if (!captura) {
+  if (!carga) {
     await enviarTexto(tel, `No tengo fotos tuyas pendientes de revisar. ${AYUDA}`)
     return
   }
   // La corrección del chofer se guarda tal cual; quien aprueba ve qué cambió.
-  const corregida = await capturasService.corregir(captura.id, cambios, { sucursalId: null })
-  const dichos = Object.entries(cambios)
-    .filter(([campo]) => campo !== 'nota')
-    .map(([campo, v]) => `${campo === 'vale_folio' ? 'vale' : campo}: ${v}`)
-  await enviarTexto(tel, `Anotado ✏️ ${dichos.join(', ') || 'tu nota'}. La oficina lo verá al revisar.`
-    + (cambios.vale_folio && corregida.vale_folio ? `\nVale ${corregida.vale_folio} ligado.` : ''))
+  await enviarTexto(tel, await corregirCarga(tel, carga, cambios, k.ticket))
 }
 
 // ── Diagnóstico ─────────────────────────────────────────────────────────────

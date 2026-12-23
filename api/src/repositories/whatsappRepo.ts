@@ -72,6 +72,24 @@ export async function reclamarTanda(
 }
 
 /**
+ * Las capturas que llegaron en la misma tanda que esta, ella incluida. Una
+ * tanda se reclama con un solo UPDATE, así que todas sus fotos comparten el
+ * mismo `respondido_en`.
+ */
+export async function capturasDeSuTanda(telefono: string, capturaId: number): Promise<number[]> {
+  const pool = await getPool()
+  const r = await pool.request()
+    .input('tel', sql.Char(10), telefono)
+    .input('captura', sql.Int, capturaId)
+    .query(`SELECT DISTINCT o.captura_id
+            FROM whatsapp_mensajes m
+            JOIN whatsapp_mensajes o ON o.telefono = m.telefono AND o.respondido_en = m.respondido_en
+            WHERE m.telefono = @tel AND m.tipo = 'foto' AND m.captura_id = @captura
+              AND o.tipo = 'foto' AND o.captura_id IS NOT NULL`)
+  return r.recordset.map((f) => f.captura_id as number)
+}
+
+/**
  * El bot le preguntó el km de un tablero que no pudo leer: mientras la
  * pregunta esté en pie, un número solo es ese km. En la base y no en memoria:
  * la respuesta del chofer casi nunca cae en la instancia que preguntó.

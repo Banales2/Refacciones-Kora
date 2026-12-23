@@ -149,6 +149,9 @@ borra el dato leído.
   unidad corregida (`correccion.vehiculo_id`) mandan sobre los del vale; si la
   unidad no es la del vale, se avisa y al guardar se le corrige al vale. Sin
   permiso de corregir, el botón es un ojo: solo ver.
+- **Al revisar y aprobar** también se puede cambiar la unidad, si el vale se
+  registró con otra. La recarga queda en la unidad elegida y, al guardar, el
+  vale se corrige a esa misma (`corregir_vale`), con su registro en la bitácora.
 - Cambiar el número de vale suelta la captura de su vale y la vuelve a buscar.
 
 ## Permisos

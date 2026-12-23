@@ -128,7 +128,7 @@ const MINUTOS_TANQUES = 90
 const MINUTOS_MISMO_CHOFER = 7
 
 /** El mismo chofer por WhatsApp, con fotos mandadas casi juntas. */
-function mismoChofer(a: Captura, b: Captura): boolean {
+export function mismoChofer(a: Captura, b: Captura): boolean {
   return a.origen === 'whatsapp' && b.origen === 'whatsapp' && !!a.telefono && a.telefono === b.telefono
     && Math.abs(new Date(a.creado_en).getTime() - new Date(b.creado_en).getTime()) <= MINUTOS_MISMO_CHOFER * 60_000
 }

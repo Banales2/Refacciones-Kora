@@ -11,7 +11,7 @@
 import { useMemo, useRef, useState } from 'react'
 import {
   Stack, Group, Text, Card, Badge, Button, Alert, Loader, Center, Modal, Image,
-  SimpleGrid, TextInput, ActionIcon, Tooltip, Progress, Select, NumberInput, Divider,
+  SimpleGrid, TextInput, ActionIcon, Tooltip, Progress, Select, Box, LoadingOverlay, NumberInput, Divider,
 } from '@mantine/core'
 import {
   IconCamera, IconClipboard, IconPencil, IconTrash, IconCheck, IconX, IconEye,
@@ -24,7 +24,7 @@ import {
 } from '../hooks/useCapturas'
 import { useValesGasolina } from '../hooks/useValesGasolina'
 import { useVehiculo, useVehiculos } from '../hooks/useVehiculos'
-import { opcionVehiculo, renderOpcionVehiculo, sinFiltroLocal } from './OpcionVehiculo'
+import { opcionVehiculo, renderOpcionVehiculo, sinFiltroLocal, vehiculoLabelCorto } from './OpcionVehiculo'
 import { usePermisos } from '../hooks/usePermisos'
 import { useConductores } from '../hooks/useConductores'
 import { RecargaForm } from './RecargasSection'
@@ -262,11 +262,20 @@ function RevisarModal({ capturas, onClose }: { capturas: Captura[]; onClose: () 
   const valeId = capturas[0].vale_id!
   const valesQuery = useValesGasolina()
   const vale = valesQuery.data?.data.find((v) => v.id === valeId)
-  // La unidad que la oficina corrigió mientras esperaba el vale manda sobre la
-  // del vale; el formulario le corrige la unidad al vale al guardar.
-  const vehiculoCorregido = capturas.map((c) => c.correccion?.vehiculo_id).find((x) => x != null) ?? null
-  const vehQuery = useVehiculo(vehiculoCorregido ?? vale?.vehiculo_id)
-  const vehiculo = vehQuery.data?.data
+  // La unidad: la que se elija aquí; si no, la que la oficina corrigió mientras
+  // esperaba el vale; si no, la del vale. Si no es la del vale, el formulario
+  // también se la corrige al vale al guardar.
+  const corregida = capturas.find((c) => c.correccion?.vehiculo_id != null)
+  const [elegida, setElegida] = useState<{ id: number; label: string | null } | null>(
+    corregida ? { id: corregida.correccion!.vehiculo_id!, label: corregida.vehiculo_corregido } : null)
+  const unidadId = elegida?.id ?? vale?.vehiculo_id
+  const unidadLabel = elegida ? elegida.label : vale ? vehiculoLabelCorto(vale) : null
+  const vehQuery = useVehiculo(unidadId)
+  // La última que cargó: al cambiar de unidad el formulario sigue montado
+  // mientras llega la otra, y no se pierde lo que ya se revisó.
+  const [vehiculo, setVehiculo] = useState(vehQuery.data?.data)
+  if (vehQuery.data?.data && vehQuery.data.data !== vehiculo) setVehiculo(vehQuery.data.data)
+  const cambiandoUnidad = !!vehiculo && vehiculo.id !== unidadId
   const aprobar = useAprobarCapturas()
   // Calculadas una vez: el formulario las aplica al abrirse y no deben cambiar
   // mientras se revisa.
@@ -301,11 +310,22 @@ function RevisarModal({ capturas, onClose }: { capturas: Captura[]; onClose: () 
             {alertas.map((a, i) => <Text key={i} size="sm">• {a.mensaje}</Text>)}
           </Alert>
         )}
-        {vale && vehiculoCorregido != null && vehiculoCorregido !== vale.vehiculo_id && (
+        {vale && (
+          <SelectUnidad
+            value={unidadId != null ? String(unidadId) : null} label={unidadLabel}
+            description="La del vale. Cámbiala si el vale se registró con otra unidad."
+            disabled={aprobar.isPending}
+            onChange={(id, label) => {
+              // Borrar la elección regresa a la del vale.
+              setElegida(id && Number(id) !== vale.vehiculo_id ? { id: Number(id), label } : null)
+            }}
+          />
+        )}
+        {vale && unidadId !== vale.vehiculo_id && (
           <Alert color="yellow" p="xs">
             <Text size="sm">
-              Se corrigió la unidad a {capturas.find((c) => c.vehiculo_corregido)?.vehiculo_corregido ?? 'otra'}, pero
-              el vale {vale.folio} es de otra unidad. Al guardar, el vale también se corrige a esta.
+              El vale {vale.folio} se registró para {vehiculoLabelCorto(vale)}. Al guardar, la recarga
+              queda en {unidadLabel ?? 'la unidad elegida'} y el vale también se corrige a esa unidad.
             </Text>
           </Alert>
         )}
@@ -314,11 +334,16 @@ function RevisarModal({ capturas, onClose }: { capturas: Captura[]; onClose: () 
             {notas.map((n, i) => <Text key={i} size="sm">{n}</Text>)}
           </Alert>
         )}
-        {!vale || vehQuery.isLoading ? (
+        {vehQuery.isError && (
+          <Alert color="red" p="xs">No se pudo cargar la unidad: {(vehQuery.error as Error).message}</Alert>
+        )}
+        {!vale || (!vehiculo && vehQuery.isLoading) ? (
           valesQuery.isLoading || vehQuery.isLoading
             ? <Center py="md"><Loader size="sm" /></Center>
             : <Alert color="red">El vale ya no está disponible (se usó o se archivó). Descarta la captura.</Alert>
         ) : vehiculo ? (
+          <Box pos="relative">
+          <LoadingOverlay visible={cambiandoUnidad && !vehQuery.isError} />
           <RecargaForm
             vehiculoId={vehiculo.id}
             kmVehiculo={vehiculo.kilometraje}
@@ -330,6 +355,8 @@ function RevisarModal({ capturas, onClose }: { capturas: Captura[]; onClose: () 
             isPending={aprobar.isPending}
             error={aprobar.error ? (aprobar.error as Error).message : null}
             onSubmit={async (payload) => {
+              // El formulario todavía es de la unidad anterior.
+              if (cambiandoUnidad) return
               await aprobar.mutateAsync({
                 captura_ids: capturas.map((c) => c.id), vehiculo_id: vehiculo.id, recarga: payload,
               })
@@ -337,9 +364,8 @@ function RevisarModal({ capturas, onClose }: { capturas: Captura[]; onClose: () 
             }}
             onCancel={onClose}
           />
-        ) : (
-          <Alert color="red">No se pudo cargar la unidad del vale.</Alert>
-        )}
+          </Box>
+        ) : null}
       </Stack>
     </Modal>
   )
@@ -426,8 +452,9 @@ const PRODUCTOS = ['Diesel', 'Magna', 'Premium'] as const
  * La unidad, buscando contra la API: la flota pasa de una página. La elegida
  * se queda como opción aunque no salga en la búsqueda.
  */
-function SelectUnidad({ value, label, onChange }: {
-  value: string | null; label: string | null; onChange: (id: string | null, label: string | null) => void
+function SelectUnidad({ value, label, description, disabled, onChange }: {
+  value: string | null; label: string | null; description?: string; disabled?: boolean
+  onChange: (id: string | null, label: string | null) => void
 }) {
   const [busqueda, setBusqueda] = useState('')
   const [debounced] = useDebouncedValue(busqueda, 300)
@@ -439,7 +466,7 @@ function SelectUnidad({ value, label, onChange }: {
   }, [data, value, label])
   return (
     <Select
-      label="Unidad" placeholder="Busca por marca, modelo, serie o placas"
+      label="Unidad" description={description} disabled={disabled} placeholder="Busca por marca, modelo, serie o placas"
       data={opciones} searchable filter={sinFiltroLocal} renderOption={renderOpcionVehiculo}
       value={value} searchValue={busqueda} onSearchChange={setBusqueda}
       onChange={(id) => onChange(id, opciones.find((o) => o.value === id)?.label ?? null)}

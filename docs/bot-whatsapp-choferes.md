@@ -10,7 +10,7 @@ chofer ─► WhatsApp ─► Meta ─► POST /api/whatsapp/webhook
                                   │ firma válida (WHATSAPP_APP_SECRET)
                                   │ teléfono de un chofer dado de alta (085)
                     foto ─────────┼──► baja de Meta ─► bandeja ─► "Recibido ✅ …"
-                    texto ────────┴──► corrección de su última foto ─► "Anotado ✏️ …"
+                    texto ────────┴──► corrección de su última carga ─► "Anotado ✏️ …"
 ```
 
 ## Una respuesta por tanda
@@ -89,7 +89,13 @@ Azure las reparte entre instancias, así que **la tanda se coordina en la base**
     foto"); lo mismo para una foto repetida o que no se pudo leer.
   - Vale no visible: le pide escribirlo ("vale 0020").
 - **Texto**: se interpreta con el mismo modelo (`TICKET_MODEL`) como corrección
-  de **su última foto pendiente de las últimas 48 h**. Se guarda en
+  de **su última carga pendiente de las últimas 48 h** (`capturasCarga.ts`): su
+  última foto, las de su misma tanda y las de su mismo vale. Cada dato va a
+  donde toca: el vale, a todas las fotos; km, fecha y producto, a todos los
+  tickets; litros, importe, despacho y hora, a un solo ticket. Si hay varios y
+  no se sabe cuál, el bot los enlista numerados y pide "ticket 2 litros 116.3";
+  si aún no llega el ticket, lo pide y no guarda esos datos. Antes todo iba a
+  la última foto, que podía ser la del vale (diciembre de 2026). Se guarda en
   `correccion`, aparte de lo leído; en la bandeja sale "Corregido por el chofer:
   Km: 205803 → 205830". Escribir el vale lo liga.
 - **Kilometraje aparte** (ver "Una respuesta por tanda" para cómo se junta): muchos tickets traen el km en 0 (el despachador no
@@ -104,9 +110,11 @@ Azure las reparte entre instancias, así que **la tanda se coordina en la base**
     relee la foto del tablero; si la relectura falla, queda la de Haiku.
   - Se guarda en la base como captura de tablero y se junta con el ticket de
     ese chofer sin km más cercano en 2 horas, llegue antes o después.
-  - **Pasadas esas 2 horas**, si la última foto del chofer (48 h) es un ticket
-    sin km, el km es la respuesta a su "Falta: el km" y se le pone directo
-    como corrección, a él y a los otros tanques de su vale (`aplicarKm`).
+  - **Km escrito** (`aplicarKm`): si a algún ticket de su última carga (48 h) le
+    falta, se le pone directo como corrección a todos sus tickets. Si ya lo
+    tenían, corrige durante las 6 h siguientes a la última foto; después se
+    guarda para el siguiente ticket y el bot avisa que, si era corrección,
+    conteste "corregir km 205830".
     Antes se guardaba como km suelto que ya no se juntaba con nada: el chofer
     mandó fotos un día, contestó el km al siguiente, el bot le dijo "Anotado"
     y el km nunca llegó a la bandeja (diciembre de 2026). Lo mismo con un
