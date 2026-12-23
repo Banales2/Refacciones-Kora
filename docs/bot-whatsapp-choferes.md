@@ -150,9 +150,16 @@ esperan vale, solo las ven los roles sin sucursal (admin, editor).
   clave secreta de la app. Sin `WHATSAPP_APP_SECRET` configurado, se rechaza
   todo.
 - Solo los choferes con teléfono en el catálogo (y no archivados) meten fotos.
-- Se contesta 200 aunque falle algo al atender: con error, Meta reintentaría el
-  mismo aviso. Los reintentos se ignoran por id de mensaje, y la foto repetida
-  la ataja su huella.
+- **Reintentos de Meta.** Se contesta 503 solo si un mensaje no quedó asegurado,
+  para que Meta lo mande otra vez; con cualquier otro error, 200. Al volver a
+  llegar (`whatsappRepo.anotarLlegada`):
+  - Si la base falló antes de anotarlo, entra como nuevo.
+  - Foto que otra llamada está leyendo: 503 otra vez, hasta saber si terminó.
+  - Foto a medias por más de 2 min (la función se cortó): se retoma. Si ya
+    estaba en la bandeja, se usa esa captura sin volver a leerla.
+  - Foto leída pero sin respuesta: solo se contesta la tanda.
+  - Lo ya atendido se ignora. Una foto a medias deja de retomarse a las 24 h.
+  - Un texto ya anotado no se retoma: si falla a la mitad, el chofer lo repite.
 
 ## Configuración
 

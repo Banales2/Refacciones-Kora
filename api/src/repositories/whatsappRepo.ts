@@ -5,11 +5,26 @@ import { getPool } from '../shared/db'
 // base y no en memoria, que una tanda de fotos se conteste con un solo mensaje
 // aunque cada foto caiga en una instancia distinta de la API.
 
+/** Minutos tras los que una foto sin terminar se da por perdida: su instancia murió. */
+const MINUTOS_PERDIDA = 2
+
 /**
- * Anota un mensaje al llegar. Devuelve su id, o null si ya se había anotado:
- * Meta reintenta los avisos, y el mismo mensaje no se atiende dos veces.
+ * Qué hacer con un mensaje que llega:
+ *   - nuevo: atenderlo.
+ *   - retomar: es una foto que se quedó a medias (la función se cortó); se lee
+ *     otra vez.
+ *   - sin_contestar: la foto ya se leyó, pero no se alcanzó a contestar.
+ *   - en_proceso: otra llamada la está leyendo; todavía no se sabe si acabará.
+ *   - atendido: nada.
  */
-export async function anotarLlegada(mensajeId: string, telefono: string, tipo: string): Promise<number | null> {
+export interface Llegada { id: number; estado: 'nuevo' | 'retomar' | 'sin_contestar' | 'en_proceso' | 'atendido' }
+
+/**
+ * Anota un mensaje al llegar. Meta reintenta los avisos: el mismo mensaje no se
+ * atiende dos veces, pero una foto que quedó a medias sí se retoma. El UPDATE
+ * es atómico: de dos reintentos a la vez, solo uno la toma.
+ */
+export async function anotarLlegada(mensajeId: string, telefono: string, tipo: string): Promise<Llegada> {
   const pool = await getPool()
   try {
     const r = await pool.request()
@@ -18,12 +33,24 @@ export async function anotarLlegada(mensajeId: string, telefono: string, tipo: s
       .input('tipo', sql.NVarChar(20), tipo)
       .query(`INSERT INTO whatsapp_mensajes (mensaje_id, telefono, tipo)
               OUTPUT INSERTED.id VALUES (@mid, @tel, @tipo)`)
-    return r.recordset[0].id as number
+    return { id: r.recordset[0].id as number, estado: 'nuevo' }
   } catch (err) {
     // 2627: llave única repetida. El mensaje ya llegó antes.
-    if ((err as { number?: number }).number === 2627) return null
-    throw err
+    if ((err as { number?: number }).number !== 2627) throw err
   }
+  const tomada = await pool.request()
+    .input('mid', sql.NVarChar(200), mensajeId)
+    .input('min', sql.Int, MINUTOS_PERDIDA)
+    .query(`UPDATE whatsapp_mensajes SET recibido_en = SYSUTCDATETIME()
+            OUTPUT INSERTED.id
+            WHERE mensaje_id = @mid AND tipo = 'foto' AND terminado_en IS NULL
+              AND recibido_en < DATEADD(minute, -@min, SYSUTCDATETIME())`)
+  if (tomada.recordset.length) return { id: tomada.recordset[0].id as number, estado: 'retomar' }
+  const m = (await pool.request()
+    .input('mid', sql.NVarChar(200), mensajeId)
+    .query('SELECT id, tipo, terminado_en, respondido_en FROM whatsapp_mensajes WHERE mensaje_id = @mid')).recordset[0]
+  const estado = m.tipo !== 'foto' || m.respondido_en ? 'atendido' : m.terminado_en ? 'sin_contestar' : 'en_proceso'
+  return { id: m.id as number, estado }
 }
 
 /** Marca el mensaje como procesado, con lo que dejó. */
@@ -42,7 +69,7 @@ export async function anotarFin(id: number, capturaId: number | null, nota: stri
  * Reclama la tanda de fotos de un teléfono para contestarla, si ya está quieta:
  * ninguna foto suya en proceso, ni terminada hace menos de `quietoMs`. Es un
  * solo UPDATE: si dos instancias lo intentan a la vez, solo una se lleva las
- * fotos y la otra no recibe nada. Las que llevan más de 2 minutos en proceso
+ * fotos y la otra no recibe nada. Las que llevan más de MINUTOS_PERDIDA en proceso
  * se dan por perdidas (una instancia que murió) y no detienen a las demás.
  *
  * Devuelve lo que dejaron las fotos reclamadas; vacío si no le tocó contestar.
@@ -54,6 +81,7 @@ export async function reclamarTanda(
   const r = await pool.request()
     .input('tel',    sql.Char(10), telefono)
     .input('quieto', sql.Int, quietoMs)
+    .input('perdida', sql.Int, MINUTOS_PERDIDA)
     .query(`
       UPDATE w SET respondido_en = SYSUTCDATETIME()
       OUTPUT INSERTED.captura_id, INSERTED.nota, INSERTED.recibido_en
@@ -64,7 +92,7 @@ export async function reclamarTanda(
         AND NOT EXISTS (
           SELECT 1 FROM whatsapp_mensajes o
           WHERE o.telefono = @tel AND o.tipo = 'foto' AND o.respondido_en IS NULL
-            AND o.recibido_en >= DATEADD(minute, -2, SYSUTCDATETIME())
+            AND o.recibido_en >= DATEADD(minute, -@perdida, SYSUTCDATETIME())
             AND (o.terminado_en IS NULL
                  OR o.terminado_en > DATEADD(millisecond, -@quieto, SYSUTCDATETIME())))`)
   // En el orden en que llegaron: "la segunda foto" es la segunda que mandó.

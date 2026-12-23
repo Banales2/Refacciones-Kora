@@ -1,4 +1,4 @@
-import { createHmac, timingSafeEqual } from 'crypto'
+import { createHash, createHmac, timingSafeEqual } from 'crypto'
 import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod'
 import { z } from 'zod'
 import * as capturasService from './capturasService'
@@ -134,6 +134,8 @@ interface MensajeWa {
   id: string
   from: string
   type: string
+  /** Cuándo lo mandó el chofer, en segundos. */
+  timestamp?: string
   text?: { body: string }
   image?: { id: string; mime_type?: string }
   document?: { id: string; mime_type?: string }
@@ -141,19 +143,43 @@ interface MensajeWa {
   errors?: { code?: number; title?: string; message?: string; error_data?: { details?: string } }[]
 }
 
-// Meta reintenta si no le contestamos a tiempo; el mismo mensaje no se
-// atiende dos veces. En memoria basta: la foto repetida también la ataja su
-// huella en la bandeja.
+// Los que ya se atendieron, para no ir a la base por un reintento. Se anotan al
+// TERMINAR: el que falló o quedó a medias tiene que poder volver a entrar. Quien
+// decide de verdad es la base (`whatsappRepo.anotarLlegada`).
 const atendidos = new Set<string>()
-function yaAtendido(id: string): boolean {
-  if (atendidos.has(id)) return true
+function marcarAtendido(id: string): void {
   atendidos.add(id)
   if (atendidos.size > 2000) atendidos.delete(atendidos.values().next().value as string)
-  return false
 }
 
-/** Todo lo que trae un aviso del webhook. Nunca lanza: Meta solo necesita su 200. */
-export async function procesarAviso(cuerpo: unknown): Promise<void> {
+/**
+ * El mensaje todavía no está a salvo (la base falló, o la foto sigue a medias):
+ * hay que pedirle a Meta que lo mande otra vez. Cualquier otro error no se
+ * reintenta: el mensaje ya quedó anotado y repetirlo daría lo mismo.
+ */
+class NoAsegurado extends Error {}
+
+async function asegurar<T>(que: string, paso: () => Promise<T>): Promise<T> {
+  try {
+    return await paso()
+  } catch (err) {
+    throw new NoAsegurado(`${que}: ${(err as Error)?.message ?? err}`)
+  }
+}
+
+/**
+ * Horas en que se retoma una foto a medias. Meta reintenta por días; una que
+ * siempre tumba la función no debe leerse (y pagarse) una y otra vez.
+ */
+const HORAS_REINTENTO = 24
+
+/**
+ * Todo lo que trae un aviso del webhook. No lanza. Devuelve false si algún
+ * mensaje no quedó asegurado y Meta debe reintentar el aviso; los que sí
+ * quedaron se reconocen y no se atienden dos veces.
+ */
+export async function procesarAviso(cuerpo: unknown): Promise<boolean> {
+  let asegurado = true
   const entradas = (cuerpo as { entry?: { changes?: { value?: { messages?: MensajeWa[] } }[] }[] })?.entry ?? []
   for (const e of entradas) {
     for (const c of e.changes ?? []) {
@@ -164,17 +190,21 @@ export async function procesarAviso(cuerpo: unknown): Promise<void> {
         .sort((a, b) => Number(a.type === 'unsupported') - Number(b.type === 'unsupported'))
       // A la vez y no una tras otra: cada foto espera su tanda (unos segundos)
       // antes de contestar, y en fila se sumarían las esperas.
-      await Promise.all(mensajes.filter((m) => !yaAtendido(m.id)).map(async (m) => {
+      await Promise.all(mensajes.filter((m) => !atendidos.has(m.id)).map(async (m) => {
         anotar('mensaje', `De ${finDe(m.from)}: ${m.type}`)
         try {
           await atenderMensaje(m)
+          marcarAtendido(m.id)
         } catch (err) {
+          if (err instanceof NoAsegurado) asegurado = false
+          else marcarAtendido(m.id)
           console.error('[whatsapp] error al atender', m.id, err)
           anotar('error', `Al atender ${m.type} de ${finDe(m.from)}: ${(err as Error)?.message ?? err}`)
         }
       }))
     }
   }
+  return asegurado
 }
 
 // ── Kilometraje que llega aparte ────────────────────────────────────────────
@@ -443,7 +473,7 @@ async function atenderMensaje(m: MensajeWa): Promise<void> {
     anotar('ignorado', `${finDe(m.from)} no es un número de México de 10 dígitos`)
     return
   }
-  const chofer = await conductoresService.porTelefono(tel)
+  const chofer = await asegurar('buscar al chofer', () => conductoresService.porTelefono(tel))
   if (!chofer) {
     anotar('desconocido', `${finDe(tel)} no es el teléfono de ningún chofer activo`)
     await enviarTexto(tel, 'Este número no está registrado como chofer de Transportes Kora. '
@@ -454,9 +484,19 @@ async function atenderMensaje(m: MensajeWa): Promise<void> {
   const medio = m.image ?? (m.document?.mime_type?.startsWith('image/') ? m.document : undefined)
   // Anotado en la base al llegar: coordina la tanda entre instancias y ataja
   // los reintentos de Meta aunque caigan en otra instancia.
-  const idMensaje = await whatsappRepo.anotarLlegada(m.id, tel, medio ? 'foto' : m.type)
-  if (idMensaje == null) return
-  if (medio) return atenderFoto(tel, chofer.id, medio.id, idMensaje)
+  const { id: idMensaje, estado } = await asegurar('anotar el mensaje',
+    () => whatsappRepo.anotarLlegada(m.id, tel, medio ? 'foto' : m.type))
+  if (estado === 'atendido') return
+  if (estado !== 'nuevo' && m.timestamp
+    && Date.now() - Number(m.timestamp) * 1000 > HORAS_REINTENTO * 3_600_000) {
+    anotar('abandonada', `Foto de ${finDe(tel)} (mensaje ${idMensaje}): sigue a medias tras ${HORAS_REINTENTO} h`)
+    return
+  }
+  // Otra llamada la está leyendo. Si termina, el siguiente reintento la verá
+  // terminada; si se cortó, la retoma.
+  if (estado === 'en_proceso') throw new NoAsegurado(`mensaje ${idMensaje} aún en proceso`)
+  if (estado === 'sin_contestar') return contestarTanda(tel, idMensaje)
+  if (medio) return atenderFoto(tel, chofer.id, medio.id, idMensaje, estado === 'retomar')
   if (m.type === 'text' && m.text?.body) return atenderTexto(tel, m.text.body)
   if (m.type === 'unsupported') {
     const porQue = (m.errors ?? [])
@@ -522,15 +562,19 @@ function cualFoto(i: number, total: number): string {
   return ORDINALES[i] ? `La ${ORDINALES[i]} foto` : `La foto ${i + 1}`
 }
 
-async function atenderFoto(tel: string, conductorId: number, mediaId: string, idMensaje: number): Promise<void> {
-  let r: ResultadoFoto = {}
-  try {
-    r = await procesarFoto(tel, conductorId, mediaId)
-  } finally {
-    await whatsappRepo.anotarFin(idMensaje, r.captura ?? null, r.nota ?? null)
-  }
+async function atenderFoto(
+  tel: string, conductorId: number, mediaId: string, idMensaje: number, retomada: boolean,
+): Promise<void> {
+  if (retomada) anotar('retomada', `Foto de ${finDe(tel)} (mensaje ${idMensaje}): se había quedado a medias`)
+  const r = await procesarFoto(tel, conductorId, mediaId, retomada)
+  await asegurar('cerrar la foto', () => whatsappRepo.anotarFin(idMensaje, r.captura ?? null, r.nota ?? null))
+  await contestarTanda(tel, idMensaje)
+}
+
+/** Contesta por toda la tanda, si a esta foto le toca. */
+async function contestarTanda(tel: string, idMensaje: number): Promise<void> {
   await new Promise((res) => setTimeout(res, QUIETO_MS + 300))
-  const tanda = await whatsappRepo.reclamarTanda(tel, QUIETO_MS)
+  const tanda = await asegurar('reclamar la tanda', () => whatsappRepo.reclamarTanda(tel, QUIETO_MS))
   // Vacío: otra foto de la tanda sigue en proceso o terminó después; ella contesta.
   if (!tanda.length) {
     anotar('tanda', `Foto de ${finDe(tel)} (mensaje ${idMensaje}): no le toca contestar`)
@@ -602,9 +646,19 @@ async function cerrarTablerosDeTanda(tel: string, ids: number[], notas: string[]
   }
 }
 
-async function procesarFoto(tel: string, conductorId: number, mediaId: string): Promise<ResultadoFoto> {
+async function procesarFoto(
+  tel: string, conductorId: number, mediaId: string, retomada: boolean,
+): Promise<ResultadoFoto> {
   try {
     const { base64, tipo } = await bajarMedio(mediaId)
+    if (retomada) {
+      // El corte pudo ser después de guardarla: es esa misma captura, no una
+      // foto repetida, y va con su tanda.
+      const huella = createHash('sha256').update(Buffer.from(base64, 'base64')).digest('hex')
+      const previa = await capturasRepo.findPorHuella(huella)
+      const captura = previa && await capturasRepo.findById(previa.id)
+      if (captura?.telefono === tel) return { captura: captura.id }
+    }
     if (!(MEDIA_TYPES as readonly string[]).includes(tipo)) {
       return { nota: `${FOTO} no era una imagen que pueda leer: mándala como foto.` }
     }

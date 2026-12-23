@@ -10,8 +10,9 @@ import { handleError } from '../shared/errors'
  * firma de cada aviso (`wa.firmaValida`), hecha con la clave secreta de la app.
  *
  * GET:  el alta del webhook en Meta (pregunta con hub.challenge).
- * POST: los mensajes. Se contesta 200 aunque algo falle al atenderlos: con un
- *       error, Meta reintentaría el mismo aviso una y otra vez.
+ * POST: los mensajes. Se contesta 503 solo si alguno no quedó asegurado (la
+ *       base no respondió, o su foto sigue a medias), para que Meta lo mande
+ *       otra vez. Con cualquier otro error, 200: reintentar daría lo mismo.
  */
 app.http('whatsapp-webhook', {
   methods: ['GET', 'POST'],
@@ -35,7 +36,10 @@ app.http('whatsapp-webhook', {
       return { status: 401 }
     }
     try {
-      await wa.procesarAviso(JSON.parse(cuerpo))
+      if (!await wa.procesarAviso(JSON.parse(cuerpo))) {
+        ctx.warn('[whatsapp] aviso sin asegurar: se pide reintento')
+        return { status: 503 }
+      }
     } catch (err) {
       ctx.error('[whatsapp] aviso', err)
     }
