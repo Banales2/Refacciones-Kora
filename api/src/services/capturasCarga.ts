@@ -21,6 +21,20 @@ export const esTicket = (c: Captura): boolean => {
   return l.litros != null || l.importe != null
 }
 
+/**
+ * ¿Qué tanto se ve el vale en las fotos de una carga? El papel es la evidencia:
+ * que el chofer escriba el número, o que solo asome el folio debajo del ticket,
+ * no basta. "completo" es el folio más dos de los datos que lleva escritos.
+ */
+export function fotoDelVale(fotos: Captura[]): 'completo' | 'incompleto' | 'falta' {
+  const conVale = fotos.filter((c) => c.tiene_foto
+    && (c.lectura.contenido === 'vale' || c.lectura.contenido === 'ambos'))
+  if (!conVale.length) return 'falta'
+  return conVale.some(({ lectura: l }) => !!l.vale_folio
+    && [l.vale_fecha, l.vale_chofer, l.vale_placas, l.vale_sucursal].filter(Boolean).length >= 2)
+    ? 'completo' : 'incompleto'
+}
+
 const numero = (c: Captura) => numeroDeVale(c.vale_numero)
 
 /** Los números de vale distintos que traen estas fotos. */

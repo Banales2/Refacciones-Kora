@@ -592,6 +592,45 @@ export async function ligarEsperando(): Promise<void> {
   }
 }
 
+/** Horas que se espera la foto del vale que el bot le pidió al chofer. */
+const HORAS_VALE_PEDIDO = 48
+
+/**
+ * La foto del vale que el bot pidió, mandada después y sola. Puede tardar más
+ * que los minutos de `mismoChofer`; se junta si el chofer tiene UNA sola carga
+ * sin vale y nada la contradice (gasolinera, fecha). Con dos, no se adivina.
+ */
+export async function juntarValePedido(telefono: string, ids: number[]): Promise<void> {
+  const mias = (await capturasRepo.findPendientes()).filter((c) => c.origen === 'whatsapp' && c.telefono === telefono)
+  const deTicket = (c: Captura) => { const l = lecturaEfectiva(c); return l.litros != null || l.importe != null }
+  const nuevas = mias.filter((c) => ids.includes(c.id))
+  const vale = nuevas.find((c) => c.lectura.contenido === 'vale' && numeroDeVale(c.vale_numero))
+  if (!vale || nuevas.some(deTicket)) return
+  const n = numeroDeVale(vale.vale_numero)
+  if (nuevas.some((c) => numeroDeVale(c.vale_numero) && numeroDeVale(c.vale_numero) !== n)) return
+  if (mias.some((c) => deTicket(c) && numeroDeVale(c.vale_numero) === n)) return
+
+  const sinVale = mias.filter((c) => deTicket(c) && !c.vale_numero && c.vale_id == null
+    && horas(c.creado_en, vale.creado_en) <= HORAS_VALE_PEDIDO)
+  if (!sinVale.length || !sinVale.every((c) => c === sinVale[0] || mismosTanques(c, sinVale[0]))) return
+  const series = await cargarSeries()
+  const letras = letrasDeVale(vale.vale_folio ?? vale.vale_numero) ?? letrasPorLugar(vale, series)
+  for (const c of sinVale) {
+    const esperadas = letrasPorLugar(c, series)
+    if ((letras && esperadas && letras !== esperadas) || fechaNoCuadra(c, vale)) return
+  }
+  for (const c of sinVale) {
+    const avisos = [...c.lectura.avisos,
+      `El chofer mandó después la foto del vale ${vale.vale_folio ?? vale.vale_numero}; era su única carga sin vale.`]
+    if (placasNoCuadran(c, vale)) {
+      avisos.push(`Las placas del ticket (${lecturaEfectiva(c).placas}) no son las del vale `
+        + `(${vale.lectura.vale_placas}). Revisa la unidad al aprobar.`)
+    }
+    await capturasRepo.heredarVale(c.id, vale.vale_numero!, vale.vale_id, { ...c.lectura, avisos })
+  }
+  await arrastrarTableros()
+}
+
 // ── La tanda de WhatsApp ────────────────────────────────────────────────────
 
 /**

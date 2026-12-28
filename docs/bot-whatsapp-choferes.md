@@ -106,6 +106,12 @@ acuerdo); TN, GT y SV tienen respaldo escrito para cuando no hay historia.
 
 - **Pie de foto** ("km 205830 vale 0020" escrito en la foto): se aplica a esa
   carga al cerrar la tanda. Se guarda en `whatsapp_mensajes` con `tipo = 'pie'`.
+- **La foto del vale completo es obligatoria** (`capturasCarga.fotoDelVale`): el
+  folio más dos de sus datos (fecha, chofer, placas, sucursal). Escribir el número
+  liga la carga, pero no la completa: el bot sigue pidiendo la foto, en "Falta:",
+  al anotar el número y en "¿ya quedó?". Si el vale sale tapado o cortado, pide
+  otra. No bloquea: la carga entra a la bandeja igual. La foto que llega después
+  se junta sola hasta por 48 h si es su única carga sin vale (`juntarValePedido`).
 - **Texto mientras se leen fotos**: espera hasta 14 s a que se cierre la tanda,
   para no aplicarlo a la carga anterior.
 - **Km o vale distinto al que ya tiene la carga**: no se cambia; el bot pregunta

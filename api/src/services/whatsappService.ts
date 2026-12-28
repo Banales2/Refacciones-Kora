@@ -6,9 +6,9 @@ import * as capturasRepo from '../repositories/capturasRepo'
 import * as whatsappRepo from '../repositories/whatsappRepo'
 import { letrasDeVale, numeroDeVale } from '../shared/vales'
 import {
-  atarTablero, fusionarRepetidas, juntarTableros, juntarTanda, juntarTanques, porQueSinVale, vigentes, KM_TOLERANCIA_VALE,
+  atarTablero, fusionarRepetidas, juntarTableros, juntarTanda, juntarTanques, juntarValePedido, porQueSinVale, vigentes, KM_TOLERANCIA_VALE,
 } from './capturasLigado'
-import { cargaDe, esTicket, repartir } from './capturasCarga'
+import { cargaDe, esTicket, fotoDelVale, repartir } from './capturasCarga'
 import type { ValeSinLigar } from './capturasLigado'
 import type { Captura, CorreccionCaptura } from '../repositories/capturasRepo'
 import * as conductoresService from './conductoresService'
@@ -488,7 +488,7 @@ async function atenderNumeroSolo(
 }
 
 const AYUDA =
-  'Mándame la foto del ticket de la bomba y la del vale (pueden ir juntas en una foto). '
+  'Mándame la foto del ticket de la bomba y la del vale completo, sin nada encima. '
   + 'Si un dato que te leí está mal, contéstame con el correcto, por ejemplo: "corregir km 205830".'
 
 // ── No contestar de más ─────────────────────────────────────────────────────
@@ -706,6 +706,7 @@ async function contestarTanda(tel: string, idMensaje: number, minutosAtras?: num
     await juntarTanda(capturas)
     // Lo que cruza de tanda: otro tanque o el vale mandados aparte.
     await juntarTanques()
+    await juntarValePedido(tel, capturas)
     // El km que cruza de tanda: un tablero mandado solo, antes o después de
     // su ticket. Hasta aquí, cuando los tickets de esta tanda ya están.
     await juntarTableros(tel)
@@ -962,6 +963,28 @@ function renglonesDeTickets(tickets: Captura[]): string[] {
   })
 }
 
+/** Qué pedirle si no se tiene la foto del vale completo; null si ya está. */
+function pedirFotoVale(fotos: Captura[]): string | null {
+  switch (fotoDelVale(fotos)) {
+    case 'completo':   return null
+    case 'incompleto': return 'una foto del vale completo (en la que mandaste sale tapado o cortado)'
+    default:           return 'la foto del vale completo (con escribir el número no basta)'
+  }
+}
+
+/**
+ * El chofer escribió el número de vale: se le anota, pero se le pide la foto.
+ * Solo cuando el número cambió, para no repetírselo en cada corrección.
+ */
+async function conFotoDelVale(carga: CargaChofer | null, respuesta: string): Promise<string> {
+  if (!carga) return respuesta
+  const ahora = (await capturasRepo.findByIds(carga.fotos.map((c) => c.id))).filter((c) => c.estado === 'pendiente')
+  const vale = valeDe(ahora)
+  if (!vale || numeroDeVale(vale) === numeroDeVale(valeDe(carga.fotos))) return respuesta
+  const falta = pedirFotoVale(ahora)
+  return falta ? `${respuesta}\n📷 Mándame también ${falta}.` : respuesta
+}
+
 /** El vale leído que no se pudo ligar, con la razón. */
 function renglonSinVale(leido: string, { estado, folio }: ValeSinLigar): string {
   switch (estado) {
@@ -994,6 +1017,12 @@ function renglonesDeVarias(carga: Captura[], tickets: Captura[]): string[] {
     return `${renglonesDeTickets([c])[0]} · ${km != null ? `km ${nKm(km)}` : '¿km?'}`
       + ` · ${num ? `vale ${c.vale_folio ?? c.vale_numero}` : '¿vale?'}`
   })
+  // Las cargas que solo traen el número de su vale, no la foto.
+  for (const num of new Set(tickets.map((c) => numeroDeVale(c.vale_numero)).filter(Boolean))) {
+    const suyas = carga.filter((c) => numeroDeVale(c.vale_numero) === num)
+    const falta = pedirFotoVale(suyas)
+    if (falta) lineas.push(`Vale ${valeDe(suyas)}: mándame ${falta}.`)
+  }
   // Un vale sin su ticket, si no hay tickets sueltos que pudieran ser el suyo.
   if (tickets.every((c) => numeroDeVale(c.vale_numero))) {
     const conTicket = new Set(tickets.map((c) => numeroDeVale(c.vale_numero)))
@@ -1077,7 +1106,11 @@ async function resumenDeTanda(tel: string, ids: number[], notas: string[], fotos
       }
       if (km == null) falta.push('el km ("km 205830" o foto del tablero)')
     }
-    if (!conVale && (tickets.length || (!kmSuelto && !kmAtado))) falta.push('el vale ("vale 0020")')
+    if (tickets.length || (!kmSuelto && !kmAtado)) {
+      const vale = pedirFotoVale(carga)
+      if (vale) falta.push(vale)
+      else if (!conVale) falta.push('el número de vale, que no alcancé a leer ("vale 0020")')
+    }
     if (falta.length) {
       lineas.push(`Falta: ${[falta.slice(0, -1).join(', '), falta[falta.length - 1]].filter(Boolean).join(' y ')}.`)
     }
@@ -1213,8 +1246,9 @@ function yaTieneOtro({ fotos }: CargaChofer, cambios: CorreccionCaptura): string
 async function contestarEstado(tel: string): Promise<void> {
   // Sin el límite de 48 h: una carga puede esperar más a su vale.
   const pendiente = await capturasRepo.findUltimaDeTelefono(tel, 60 * 24)
+  const falta = pendiente && pedirFotoVale((await cargaAlrededor(tel, pendiente)).fotos)
   await enviarTexto(tel, pendiente
-    ? `Sí, tu carga ya está en la oficina para revisarla. ${COMO_CORREGIR}`
+    ? `Sí, tu carga ya está en la oficina para revisarla. ${falta ? `Pero falta ${falta}: mándamela.` : COMO_CORREGIR}`
     : 'No tengo fotos tuyas pendientes de revisar: lo que mandaste antes ya lo revisó la oficina. '
       + 'Si mandaste una hace poco y no te contesté, mándala otra vez.')
 }
@@ -1239,7 +1273,7 @@ async function atenderTexto(tel: string, texto: string, editado = false): Promis
   // Un número solo: va al dato que falta, si falta uno. No pasa por el modelo.
   const valor = numeroSolo(texto)
   if (valor != null) {
-    await enviarTexto(tel, await atenderNumeroSolo(tel, valor, carga, texto))
+    await enviarTexto(tel, await conFotoDelVale(carga, await atenderNumeroSolo(tel, valor, carga, texto)))
     return
   }
 
@@ -1293,7 +1327,7 @@ async function atenderTexto(tel: string, texto: string, editado = false): Promis
     return
   }
   // La corrección del chofer se guarda tal cual; quien aprueba ve qué cambió.
-  await enviarTexto(tel, await corregirCarga(tel, carga, cambios, k.ticket))
+  await enviarTexto(tel, await conFotoDelVale(carga, await corregirCarga(tel, carga, cambios, k.ticket)))
 }
 
 // ── Diagnóstico ─────────────────────────────────────────────────────────────
