@@ -1,10 +1,12 @@
 import * as capturasRepo from '../repositories/capturasRepo'
+import * as whatsappRepo from '../repositories/whatsappRepo'
 import * as valesRepo from '../repositories/valesGasolinaRepo'
 import type { Captura } from '../repositories/capturasRepo'
 import type { ValeGasolina } from '../repositories/valesGasolinaRepo'
 import { letrasDeVale, numeroDeVale } from '../shared/vales'
 import { normalizarDespacho } from '../shared/despacho'
 import { lecturaEfectiva } from './capturasAlertas'
+import { cargarSeries, type Series } from './seriesVales'
 
 /**
  * Ligar capturas de la bandeja con su vale, por el NÚMERO del folio.
@@ -14,8 +16,9 @@ import { lecturaEfectiva } from './capturasAlertas'
  *
  * Solo liga cuando hay UN vale posible. Dos sucursales pueden repetir número
  * con distintas letras (SV-0020 y TN-0020); para desempatar se usan, en orden,
- * las letras si se leyeron, la sucursal de la captura y la unidad que se
- * reconoció por las placas de la foto. Si aun así hay dos, se queda esperando
+ * las letras si se leyeron, las que tocan por la gasolinera o la sucursal
+ * (`seriesVales`), la sucursal de la captura, la unidad que se reconoció por las
+ * placas de la foto y el chofer. Si aun así hay dos, se queda esperando
  * y lo resuelve una persona corrigiendo el número.
  */
 
@@ -38,10 +41,40 @@ async function valesLibres(): Promise<ValeGasolina[]> {
   return (await valesRepo.findAll()).filter((v) => v.estado === 'creado' || v.estado === 'perdido')
 }
 
+/** Las letras que debe llevar su vale, por la sucursal impresa en él o por la gasolinera del ticket. */
+function letrasPorLugar(c: Captura, series: Series): string | null {
+  return series.letrasDeSucursal(c.lectura.sucursal_id)
+    ?? series.letrasDeGasolinera(lecturaEfectiva(c).gasolinera_id)
+}
+
+/** Las de la foto o, si no dice, las de otra foto de su misma carga (la del vale no trae gasolinera). */
+function letrasEsperadas(c: Captura, pendientes: Captura[], series: Series): string | null {
+  const suyas = letrasPorLugar(c, series)
+  if (suyas) return suyas
+  const n = numeroDeVale(c.vale_numero)
+  const deOtras = new Set(pendientes
+    .filter((o) => o.id !== c.id && numeroDeVale(o.vale_numero) === n && mismoChofer(c, o))
+    .map((o) => letrasDeVale(o.vale_numero) ?? letrasPorLugar(o, series)).filter(Boolean))
+  return deOtras.size === 1 ? [...deOtras][0] : null
+}
+
 /** Busca el vale de una captura que todavía no lo tiene. Devuelve si la ligó. */
-export async function ligarCaptura(c: Captura, libres?: ValeGasolina[]): Promise<boolean> {
+export async function ligarCaptura(c: Captura, libres?: ValeGasolina[], pendientes?: Captura[]): Promise<boolean> {
   if (c.vale_id != null || !numeroDeVale(c.vale_numero)) return false
   let candidatos = (libres ?? await valesLibres()).filter((v) => corresponde(c, v))
+  // Sin letras leídas, las que tocan. Si el único vale con ese número es de
+  // otra serie, lo más probable es que el suyo no esté registrado todavía: solo
+  // se liga si además es del mismo chofer o de la misma unidad (cargó en una
+  // gasolinera que no le tocaba).
+  if (candidatos.length && !letrasDeVale(c.vale_numero)) {
+    const letras = letrasEsperadas(c, pendientes ?? await capturasRepo.findPendientes(), await cargarSeries())
+    if (letras) {
+      const suyos = candidatos.filter((v) => (letrasDeVale(v.folio) ?? letras) === letras)
+      candidatos = suyos.length ? suyos : candidatos.filter((v) =>
+        (c.conductor_id != null && v.conductor_id === c.conductor_id)
+        || (c.lectura.vehiculo_id != null && v.vehiculo_id === c.lectura.vehiculo_id))
+    }
+  }
   if (candidatos.length > 1 && c.sucursal_id != null) {
     candidatos = acotar(candidatos, (v) => v.sucursal_id === c.sucursal_id)
   }
@@ -49,8 +82,35 @@ export async function ligarCaptura(c: Captura, libres?: ValeGasolina[]): Promise
   if (candidatos.length > 1 && vehiculo != null) {
     candidatos = acotar(candidatos, (v) => v.vehiculo_id === vehiculo)
   }
+  if (candidatos.length > 1 && c.conductor_id != null) {
+    candidatos = acotar(candidatos, (v) => v.conductor_id === c.conductor_id)
+  }
   if (candidatos.length !== 1) return false
   return capturasRepo.ligarVale(c.id, candidatos[0].id)
+}
+
+/** Por qué una carga con número de vale sigue sin ligarse, para decírselo al chofer. */
+export interface ValeSinLigar {
+  estado:   'no_registrado' | 'usado' | 'archivado' | 'varios'
+  /** El folio completo, si se sabe: el registrado o el que debe ser. */
+  folio:    string | null
+}
+
+export async function porQueSinVale(carga: Captura[]): Promise<ValeSinLigar> {
+  const c = carga.find((x) => letrasDeVale(x.vale_numero)) ?? carga.find((x) => numeroDeVale(x.vale_numero))
+  if (!c) return { estado: 'no_registrado', folio: null }
+  const series = await cargarSeries()
+  const letras = letrasDeVale(c.vale_numero)
+    ?? carga.map((x) => letrasPorLugar(x, series)).find(Boolean) ?? null
+  const mismos = (await valesRepo.findAll(true)).filter((v) =>
+    numeroDeVale(v.folio) === numeroDeVale(c.vale_numero) && (!letras || letrasDeVale(v.folio) === letras))
+  if (mismos.filter((v) => v.estado === 'creado' || v.estado === 'perdido').length > 1) {
+    return { estado: 'varios', folio: null }
+  }
+  // Sin letras no se sabe si el gastado es el suyo: no se le dice que lo es.
+  const v = letras ? mismos.find((x) => x.estado === 'usado') ?? mismos.find((x) => x.estado === 'archivado') : undefined
+  if (v) return { estado: v.estado === 'usado' ? 'usado' : 'archivado', folio: v.folio }
+  return { estado: 'no_registrado', folio: letras ? `${letras}-${c.vale_numero!.replace(/\D/g, '')}` : null }
 }
 
 /**
@@ -65,10 +125,11 @@ export async function alRegistrarVale(vale: ValeGasolina): Promise<void> {
   try {
     const esperando = await capturasRepo.findEsperandoVale()
     const libres = await valesLibres()
+    const pendientes = await capturasRepo.findPendientes()
     for (const c of esperando) {
       // Solo las que podrían ser de este vale; `ligarCaptura` decide entre
       // todos los libres, por si el número también es de otro.
-      if (corresponde(c, vale)) await ligarCaptura(c, libres)
+      if (corresponde(c, vale)) await ligarCaptura(c, libres, pendientes)
     }
   } catch (err) {
     console.error('[capturas] no se pudieron ligar al registrar el vale', vale.id, err)
@@ -118,6 +179,8 @@ function placasParecidas(a: string, b: string): boolean {
 
 /** Minutos entre tickets de la misma carga (tanques de un trailer). */
 const MINUTOS_TANQUES = 90
+/** Km que pueden diferir entre el vale (escrito a mano) y el ticket de la misma carga. */
+export const KM_TOLERANCIA_VALE = 50
 /**
  * Minutos entre fotos del mismo chofer por WhatsApp que pueden ser una carga.
  * Corto a propósito: se cuenta por la hora en que LLEGÓ la foto, no por la del
@@ -157,15 +220,15 @@ function mismosTanques(a: Captura, b: Captura): boolean {
   if (pa && pb && pa !== pb) return false
   const ma = minutos(la.hora), mb = minutos(lb.hora)
   if (ma != null && mb != null && Math.abs(ma - mb) > MINUTOS_TANQUES) return false
+  // Dos km distintos son dos cargas (o dos unidades).
+  if (la.kilometraje != null && lb.kilometraje != null
+    && Math.abs(la.kilometraje - lb.kilometraje) > KM_TOLERANCIA_VALE) return false
   const da = Number(normalizarDespacho(la.despacho)), db = Number(normalizarDespacho(lb.despacho))
   return mismoChofer(a, b)
     || (!!pa && pa === pb)
     || (!!da && !!db && da !== db && Math.abs(da - db) <= DESPACHOS_SEGUIDOS)
     || (ma != null && mb != null && Math.abs(ma - mb) <= MINUTOS_MISMA_CARGA && !pa && !pb)
 }
-
-/** Km que pueden diferir entre el vale (escrito a mano) y el ticket de la misma carga. */
-export const KM_TOLERANCIA_VALE = 50
 
 /** El km escrito en el vale y el del ticket son el mismo (a KM_TOLERANCIA_VALE). */
 function mismoKm(ticket: Captura, vale: Captura): boolean {
@@ -217,10 +280,29 @@ function fechaNoCuadra(ticket: Captura, vale: Captura): boolean {
   return d < 0 || d > 3
 }
 
-/** ¿La foto `o`, que ya trae vale, es de la misma carga que el ticket suelto `c`? */
-function mismaCarga(c: Captura, o: Captura): boolean {
-  return o.lectura.contenido === 'vale' ? deEsteVale(c, o) : mismosTanques(c, o)
+/**
+ * ¿La foto `o`, que ya trae vale, es de la misma carga que el ticket suelto `c`?
+ *
+ * Con la foto de solo el vale, que el chofer las mande casi juntas ya no basta
+ * si ese vale tiene sus tickets (tiene que ser otro tanque de esa carga) o si
+ * es de otra gasolinera: un ticket nuevo tomaba el vale de la carga anterior.
+ */
+function mismaCarga(c: Captura, o: Captura, pendientes: Captura[], series: Series): boolean {
+  if (o.lectura.contenido !== 'vale') return mismosTanques(c, o)
+  if (!deEsteVale(c, o)) return false
+  if (mismoKm(c, o)) return true
+  const letras = letrasDeVale(o.vale_folio ?? o.vale_numero) ?? letrasPorLugar(o, series)
+  const esperadas = letrasPorLugar(c, series)
+  if (letras && esperadas && letras !== esperadas) return false
+  const suyos = pendientes.filter((t) => t.id !== c.id && t.lectura.contenido !== 'vale'
+    && (t.lectura.litros != null || t.lectura.importe != null)
+    && numeroDeVale(t.vale_numero) === numeroDeVale(o.vale_numero))
+  return !suyos.length || suyos.some((t) => mismosTanques(c, t))
 }
+
+/** Sus fotos aún se están leyendo: se junta al cerrar su tanda, no antes. */
+const enTandaAbierta = (c: Captura, abiertas: ReadonlySet<string>) =>
+  c.origen === 'whatsapp' && !!c.telefono && abiertas.has(c.telefono)
 
 /**
  * Junta las fotos de ticket sin número de vale con la foto de su misma carga
@@ -230,12 +312,15 @@ function mismaCarga(c: Captura, o: Captura): boolean {
  */
 export async function juntarTanques(): Promise<void> {
   await fusionarRepetidas()
-  const pendientes = await capturasRepo.findPendientes()
+  const [todas, abiertas, series] = await Promise.all([
+    capturasRepo.findPendientes(), whatsappRepo.telefonosConTandaAbierta(), cargarSeries(),
+  ])
+  const pendientes = todas.filter((c) => !enTandaAbierta(c, abiertas))
   const sueltas = pendientes.filter((c) => c.vale_id == null && !numeroDeVale(c.vale_numero)
     && (c.lectura.litros != null || c.lectura.importe != null))
   const conVale = pendientes.filter((c) => numeroDeVale(c.vale_numero))
   for (const c of sueltas) {
-    const hermanas = conVale.filter((o) => mismaCarga(c, o))
+    const hermanas = conVale.filter((o) => mismaCarga(c, o, pendientes, series))
     const numeros = new Set(hermanas.map((o) => numeroDeVale(o.vale_numero)))
     if (numeros.size !== 1) continue
     // Con la que trae el folio completo o el vale ya ligado, si la hay.
@@ -488,7 +573,8 @@ export async function arrastrarTableros(): Promise<void> {
  * TN-0112).
  */
 export async function ligarEsperando(): Promise<void> {
-  const esperando = await capturasRepo.findEsperandoVale()
+  const abiertas = await whatsappRepo.telefonosConTandaAbierta()
+  const esperando = (await capturasRepo.findEsperandoVale()).filter((c) => !enTandaAbierta(c, abiertas))
   if (!esperando.length) return
   const pendientes = await capturasRepo.findPendientes()
   const libres = await valesLibres()
@@ -502,7 +588,7 @@ export async function ligarEsperando(): Promise<void> {
       .map((o) => o.vale_id!))
     const vale = hermanas.size === 1 ? libres.find((v) => v.id === [...hermanas][0]) : undefined
     if (vale && corresponde(c, vale)) await capturasRepo.ligarVale(c.id, vale.id)
-    else await ligarCaptura(c, libres)
+    else await ligarCaptura(c, libres, pendientes)
   }
 }
 

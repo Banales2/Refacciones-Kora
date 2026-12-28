@@ -5,6 +5,8 @@ import * as conductoresRepo from '../repositories/conductoresRepo'
 import * as vehiculosRepo from '../repositories/vehiculosRepo'
 import { juntarTableros, juntarTanques, ligarCaptura } from './capturasLigado'
 import { calcularAlertas } from './capturasAlertas'
+import { cargarSeries } from './seriesVales'
+import { letrasDeVale } from '../shared/vales'
 import { createHash } from 'crypto'
 import { leerTicket, type LecturaTicket, type MediaType } from './lecturaTicketService'
 import type { RecargaCreate } from '../schemas/recargaSchema'
@@ -63,6 +65,14 @@ export async function crearDesdeFoto(
   if (lectura.contenido === 'tablero' && (!esWhatsapp || lectura.kilometraje == null)) {
     throw new FotoDeTablero(lectura.kilometraje)
   }
+  // La sucursal de una foto de WhatsApp, por las letras del vale o por la
+  // gasolinera: así la ve su responsable aunque el vale no esté registrado.
+  let sucursalId = quien.sucursalId ?? lectura.sucursal_id
+  if (sucursalId == null && esWhatsapp) {
+    const series = await cargarSeries()
+    sucursalId = series.sucursalDeLetras(
+      letrasDeVale(lectura.vale_folio) ?? series.letrasDeGasolinera(lectura.gasolinera_id))
+  }
   const id = await repo.create({
     creadoPor:   quien.creadoPor,
     origen:      quien.origen ?? 'app',
@@ -70,22 +80,24 @@ export async function crearDesdeFoto(
     // El chofer: el del teléfono (WhatsApp) o el que se reconoció en el vale.
     // Al ligarse, manda el del vale registrado.
     conductorId: quien.conductorId ?? lectura.conductor_id,
-    sucursalId:  quien.sucursalId ?? lectura.sucursal_id,
+    sucursalId,
     lectura,
     valeNumero:  lectura.vale_folio,
     foto,
     fotoTipo:    mediaType,
     fotoHash:    huella,
   })
+  // En una tanda del bot no se junta ni se liga nada todavía: las demás fotos
+  // aún se están leyendo, y lo único a la vista es la carga ANTERIOR del chofer
+  // (su ticket tomaba ese vale si se leía antes que el suyo). Se hace al
+  // cerrar la tanda (`whatsappService.contestarTanda`).
+  if (quien.enTanda) return (await repo.findById(id))!
   await ligarCaptura((await repo.findById(id))!)
   // Otro tanque de la misma carga: la foto sin vale se junta con la que lo
   // trae, sea esta la que llegó primero o la segunda.
   await juntarTanques()
   // El km del tablero con el ticket del mismo chofer, llegue antes o después.
-  // En una tanda del bot NO: los tickets de la tanda aún se están leyendo, y el
-  // único ticket sin km a la vista era el de la carga ANTERIOR (el tablero de
-  // TN-0203 le puso su km al ticket de TN-0133, mandado 37 s antes).
-  if (esWhatsapp && !quien.enTanda) await juntarTableros(quien.telefono!)
+  if (esWhatsapp) await juntarTableros(quien.telefono!)
   return (await repo.findById(id))!
 }
 

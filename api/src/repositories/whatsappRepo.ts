@@ -72,23 +72,29 @@ export async function anotarFin(id: number, capturaId: number | null, nota: stri
  * fotos y la otra no recibe nada. Las que llevan más de MINUTOS_PERDIDA en proceso
  * se dan por perdidas (una instancia que murió) y no detienen a las demás.
  *
+ * Los `minutosAtras` se cuentan desde que llegó `idMensaje`, no desde ahora: si
+ * Meta tardó en reintentar, su tanda se contesta igual.
+ *
  * Devuelve lo que dejaron las fotos reclamadas; vacío si no le tocó contestar.
  */
 export async function reclamarTanda(
-  telefono: string, quietoMs: number,
+  telefono: string, quietoMs: number, idMensaje: number, minutosAtras = 30,
 ): Promise<{ captura_id: number | null; nota: string | null; recibido_en: Date }[]> {
   const pool = await getPool()
   const r = await pool.request()
     .input('tel',    sql.Char(10), telefono)
     .input('quieto', sql.Int, quietoMs)
     .input('perdida', sql.Int, MINUTOS_PERDIDA)
+    .input('id',      sql.Int, idMensaje)
+    .input('atras',   sql.Int, minutosAtras)
     .query(`
       UPDATE w SET respondido_en = SYSUTCDATETIME()
       OUTPUT INSERTED.captura_id, INSERTED.nota, INSERTED.recibido_en
       FROM whatsapp_mensajes w
       WHERE w.telefono = @tel AND w.tipo = 'foto' AND w.respondido_en IS NULL
         AND w.terminado_en IS NOT NULL
-        AND w.recibido_en >= DATEADD(minute, -30, SYSUTCDATETIME())
+        AND w.recibido_en >= (SELECT DATEADD(minute, -@atras, y.recibido_en)
+                              FROM whatsapp_mensajes y WHERE y.id = @id)
         AND NOT EXISTS (
           SELECT 1 FROM whatsapp_mensajes o
           WHERE o.telefono = @tel AND o.tipo = 'foto' AND o.respondido_en IS NULL
@@ -97,6 +103,51 @@ export async function reclamarTanda(
                  OR o.terminado_en > DATEADD(millisecond, -@quieto, SYSUTCDATETIME())))`)
   // En el orden en que llegaron: "la segunda foto" es la segunda que mandó.
   return r.recordset.sort((a, b) => new Date(a.recibido_en).getTime() - new Date(b.recibido_en).getTime())
+}
+
+/**
+ * Los teléfonos con una tanda abierta: fotos leyéndose o sin contestar. Sus
+ * capturas están a medias y no deben juntarse con nada hasta que se cierre.
+ * A los 3 minutos se da por perdida, para no dejarlas esperando siempre.
+ */
+export async function telefonosConTandaAbierta(): Promise<Set<string>> {
+  const pool = await getPool()
+  const r = await pool.request().query(`
+    SELECT DISTINCT telefono FROM whatsapp_mensajes
+    WHERE tipo = 'foto' AND respondido_en IS NULL
+      AND recibido_en >= DATEADD(minute, -3, SYSUTCDATETIME())`)
+  return new Set(r.recordset.map((f) => f.telefono as string))
+}
+
+/**
+ * Guarda lo que el chofer escribió al pie de una foto, hasta cerrar su tanda.
+ * El id sale del de la foto: un reintento no lo guarda dos veces.
+ */
+export async function anotarPie(mensajeId: string, telefono: string, texto: string): Promise<void> {
+  const pool = await getPool()
+  await pool.request()
+    .input('mid',  sql.NVarChar(200), `pie:${mensajeId}`.slice(0, 200))
+    .input('tel',  sql.Char(10), telefono)
+    .input('nota', sql.NVarChar(400), texto.slice(0, 400))
+    .query(`INSERT INTO whatsapp_mensajes (mensaje_id, telefono, tipo, nota, terminado_en)
+            SELECT @mid, @tel, 'pie', @nota, SYSUTCDATETIME()
+            WHERE NOT EXISTS (SELECT 1 FROM whatsapp_mensajes WHERE mensaje_id = @mid)`)
+}
+
+/** Los pies de foto de la tanda que se acaba de reclamar, en orden. Cada uno se toma una sola vez. */
+export async function tomarPies(telefono: string, idMensaje: number, minutosAtras = 30): Promise<string[]> {
+  const pool = await getPool()
+  const r = await pool.request()
+    .input('tel',   sql.Char(10), telefono)
+    .input('id',    sql.Int, idMensaje)
+    .input('atras', sql.Int, minutosAtras)
+    .query(`UPDATE w SET respondido_en = SYSUTCDATETIME()
+            OUTPUT INSERTED.id, INSERTED.nota
+            FROM whatsapp_mensajes w
+            WHERE w.telefono = @tel AND w.tipo = 'pie' AND w.respondido_en IS NULL
+              AND w.recibido_en >= (SELECT DATEADD(minute, -@atras, y.recibido_en)
+                                    FROM whatsapp_mensajes y WHERE y.id = @id)`)
+  return r.recordset.sort((a, b) => a.id - b.id).map((f) => f.nota as string)
 }
 
 /**

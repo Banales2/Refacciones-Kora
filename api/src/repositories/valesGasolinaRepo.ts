@@ -105,6 +105,26 @@ export async function findAll(incluirArchivados = false): Promise<ValeGasolina[]
   return r.recordset.map(aVale)
 }
 
+/** Cuántos vales de una serie ("TN") hay de cada sucursal y gastados en cada gasolinera. */
+export interface SerieUsada {
+  letras:        string
+  sucursal_id:   number | null
+  gasolinera_id: number | null
+  n:             number
+}
+
+/** Del último año, para que siga a una sucursal que cambió de gasolinera. */
+export async function seriesUsadas(): Promise<SerieUsada[]> {
+  const pool = await getPool()
+  const r = await pool.request().query(`
+    SELECT UPPER(LEFT(vg.folio, 2)) AS letras, vg.sucursal_id, rc.gasolinera_id, COUNT(*) AS n
+    FROM vales_gasolina vg
+    LEFT JOIN recargas_combustible rc ON rc.vale_id = vg.id AND rc.archivado_en IS NULL
+    WHERE vg.folio LIKE '[A-Za-z][A-Za-z]-%' AND vg.fecha >= DATEADD(year, -1, SYSUTCDATETIME())
+    GROUP BY UPPER(LEFT(vg.folio, 2)), vg.sucursal_id, rc.gasolinera_id`)
+  return r.recordset
+}
+
 /** ¿Este vale se dio por perdido? Lo pregunta la recarga antes de aceptarlo. */
 export async function estaArchivado(id: number): Promise<boolean> {
   const pool = await getPool()

@@ -119,6 +119,7 @@ mirar. También salen arriba del formulario al revisar.
 | Vale mal leído → ligada al vale de otra unidad | Las placas de la foto son de otra unidad que la del vale. Solo aviso: Servigaso imprime las placas de la cuenta | aviso |
 | Ticket anterior al vale | No se puede cargar antes de recibir el vale | grave |
 | Ticket muy posterior al vale (más de 7 días) | | aviso |
+| Vale de otra gasolinera | Las letras del vale no son las que se cargan ahí (`seriesVales.ts`) | aviso |
 | Precio por litro fuera de $15 a $40 | Litros o importe mal leídos | aviso |
 
 Las alertas se calculan con todas las pendientes, también las de otras

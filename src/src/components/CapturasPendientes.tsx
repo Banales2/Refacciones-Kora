@@ -415,7 +415,10 @@ function agruparEsperando(capturas: Captura[]): Captura[][] {
 /** El título de una tarjeta de "Esperando vale". */
 function tituloEsperando(grupo: Captura[]): string {
   const conNumero = grupo.find((c) => c.vale_numero && letras(c.vale_numero)) ?? grupo.find((c) => c.vale_numero)
-  if (conNumero) return `Vale ${conNumero.vale_numero}`
+  if (conNumero) {
+    const probable = letras(conNumero.vale_numero!) ? null : grupo.find((c) => c.vale_probable)?.vale_probable
+    return `Vale ${conNumero.vale_numero}${probable ? ` (debe ser ${probable})` : ''}`
+  }
   const c = grupo[0]
   if (c.lectura.contenido === 'tablero') {
     return c.lectura.junto_a != null

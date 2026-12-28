@@ -1,6 +1,8 @@
 import * as repo from '../repositories/capturasRepo'
 import type { AlertaCaptura, Captura, TicketRegistrado } from '../repositories/capturasRepo'
 import type { LecturaTicket } from './lecturaTicketService'
+import { letrasDeVale } from '../shared/vales'
+import { cargarSeries, type Series } from './seriesVales'
 import { despachoCasiIgual, normalizarDespacho } from '../shared/despacho'
 
 /**
@@ -131,8 +133,18 @@ function repetidaEnBandeja(c: Captura, l: LecturaTicket, anteriores: { c: Captur
 }
 
 /** Lo que sugiere que la IA leyó mal algo: el vale de otra unidad, fechas o precio imposibles. */
-function lecturaDudosa(c: Captura, l: LecturaTicket): AlertaCaptura[] {
+function lecturaDudosa(c: Captura, l: LecturaTicket, series: Series): AlertaCaptura[] {
   const alertas: AlertaCaptura[] = []
+
+  // Un vale TN en la gasolinera de los GT: o se cargó donde no tocaba, o el
+  // vale es otro.
+  const folio = c.vale_folio ?? c.vale_numero
+  const letras = letrasDeVale(folio), normales = series.letrasDeGasolinera(l.gasolinera_id)
+  if (letras && normales && letras !== normales) {
+    alertas.push({ tipo: 'vale_otra_gasolinera', grave: false,
+      mensaje: `En ${l.estacion ?? 'esa gasolinera'} se cargan los vales ${normales}, y este es ${folio}. `
+        + 'Revisa que sea ese vale, o si se cargó en otra gasolinera.' })
+  }
 
   // Las placas de la foto son de otra unidad que la del vale: puede ser un
   // número de vale mal leído. No es grave por sí solo: Servigaso imprime las
@@ -178,6 +190,7 @@ export async function calcularAlertas(capturas: Captura[]): Promise<void> {
     ? await repo.ticketsEntre(sumarDias(fechas[0], -DIAS_VENTANA), sumarDias(fechas[fechas.length - 1], DIAS_VENTANA))
     : []
 
+  const series = await cargarSeries()
   const vistas: { c: Captura; l: LecturaTicket }[] = []
   for (const { c, l } of conLectura) {
     const alertas: AlertaCaptura[] = []
@@ -188,8 +201,12 @@ export async function calcularAlertas(capturas: Captura[]): Promise<void> {
       const registrada = yaRegistrada(c, l, tickets)
       if (registrada) alertas.push(registrada)
     }
-    alertas.push(...lecturaDudosa(c, l))
+    alertas.push(...lecturaDudosa(c, l, series))
     c.alertas = alertas
+    const numero = c.vale_numero?.replace(/\D/g, '')
+    const letras = series.letrasDeSucursal(c.lectura.sucursal_id) ?? series.letrasDeGasolinera(l.gasolinera_id)
+    c.vale_probable = c.vale_id == null && numero && letras && !letrasDeVale(c.vale_numero)
+      ? `${letras}-${numero}` : null
     // Viene en orden de llegada: cada una se compara con las de antes.
     if (traeTicket) vistas.push({ c, l })
   }

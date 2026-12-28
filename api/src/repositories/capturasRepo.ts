@@ -48,6 +48,8 @@ export interface Captura {
   corregida_en:  string | null
   vale_numero:   string | null
   vale_id:       number | null
+  /** Sin vale y sin letras leídas: el folio que debe ser, por su gasolinera o sucursal. Lo llena `calcularAlertas`. */
+  vale_probable?: string | null
   vale_folio:    string | null
   /** La fecha del vale registrado: un ticket no puede ser de antes. */
   vale_fecha:    string | null
@@ -76,7 +78,7 @@ export interface Captura {
  */
 export interface AlertaCaptura {
   tipo: 'repetida_en_bandeja' | 'ya_registrada' | 'posible_registrada'
-      | 'vale_otra_unidad' | 'fecha_vale' | 'precio_raro'
+      | 'vale_otra_unidad' | 'vale_otra_gasolinera' | 'fecha_vale' | 'precio_raro'
   /** Grave: casi seguro sobra o está mal ligada. Las demás son para mirar. */
   grave: boolean
   mensaje: string
@@ -88,7 +90,9 @@ const SELECT_CAPTURA = `
   SELECT cr.id, cr.creado_en, cr.creado_por, cr.origen, cr.telefono,
          COALESCE(vg.conductor_id, cr.conductor_id) AS conductor_id,
          co.nombre AS conductor,
-         COALESCE(cr.sucursal_id, vg.sucursal_id) AS sucursal_id,
+         -- La de una foto de WhatsApp se dedujo de lo leído: manda la del vale.
+         CASE WHEN cr.origen = 'whatsapp' THEN COALESCE(vg.sucursal_id, cr.sucursal_id)
+              ELSE COALESCE(cr.sucursal_id, vg.sucursal_id) END AS sucursal_id,
          cr.lectura, cr.correccion, cr.corregida_en,
          cr.vale_numero, cr.vale_id, vg.folio AS vale_folio,
          CONVERT(char(10), vg.fecha, 23) AS vale_fecha,
@@ -209,7 +213,8 @@ export async function ligarVale(id: number, valeId: number): Promise<boolean> {
     .input('vale', sql.Int, valeId)
     .query(`
       UPDATE cr SET vale_id = vg.id,
-             sucursal_id  = COALESCE(cr.sucursal_id, vg.sucursal_id),
+             sucursal_id  = CASE WHEN cr.origen = 'whatsapp' THEN COALESCE(vg.sucursal_id, cr.sucursal_id)
+                                 ELSE COALESCE(cr.sucursal_id, vg.sucursal_id) END,
              conductor_id = COALESCE(cr.conductor_id, vg.conductor_id)
       FROM capturas_recarga cr JOIN vales_gasolina vg ON vg.id = @vale
       WHERE cr.id = @id AND cr.estado = 'pendiente' AND cr.vale_id IS NULL`)
@@ -249,6 +254,18 @@ export async function guardarCorreccion(id: number, correccion: CorreccionCaptur
       UPDATE capturas_recarga SET correccion = @correccion, corregida_en = SYSUTCDATETIME()
       WHERE id = @id AND estado = 'pendiente'`)
   return (r.rowsAffected[0] ?? 0) > 0
+}
+
+/** La sucursal de las que no la traen (la foto del vale o del tablero de una carga que sí la tiene). */
+export async function asignarSucursal(ids: number[], sucursalId: number): Promise<void> {
+  if (!ids.length) return
+  const pool = await getPool()
+  await pool.request()
+    .input('ids', sql.NVarChar(sql.MAX), ids.join(','))
+    .input('sucursal', sql.Int, sucursalId)
+    .query(`UPDATE capturas_recarga SET sucursal_id = @sucursal
+            WHERE id IN (SELECT CAST(value AS INT) FROM STRING_SPLIT(@ids, ','))
+              AND estado = 'pendiente' AND sucursal_id IS NULL`)
 }
 
 /** El chofer de una captura pendiente (corrección de la oficina). */

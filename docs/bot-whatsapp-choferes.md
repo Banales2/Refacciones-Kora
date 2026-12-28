@@ -79,7 +79,39 @@ Azure las reparte entre instancias, así que **la tanda se coordina en la base**
   plantilla (confirmar en los precios vigentes de Meta). Juntar respuestas es
   sobre todo para no llenarle el chat al chofer.
 
+- **Nada se junta hasta cerrar la tanda.** Al leer cada foto solo se guarda; se
+  liga y se junta al reclamar. Antes, si el ticket de una carga nueva se leía
+  antes que su vale, tomaba el vale de la carga anterior del chofer. Las demás
+  llamadas tampoco tocan fotos de una tanda abierta (`telefonosConTandaAbierta`).
+  Entre tandas, un ticket solo toma un vale que ya tiene tickets si es otro
+  tanque de esa carga, y nunca si es de otra gasolinera.
+
+## Las letras del vale dicen la sucursal y la gasolinera
+
+TN es de Tepic y va a Vázquez; GT es de Tuberosa y va a Dakota; y así las demás.
+Las letras casi siempre salen tapadas, pero con la gasolinera del ticket se saben
+(`seriesVales.ts`). Se aprende de los vales del último año (3 o más, 70 % de
+acuerdo); TN, GT y SV tienen respaldo escrito para cuando no hay historia.
+
+- "0020" en Dakota se liga a GT-0020 aunque exista TN-0020.
+- Si solo existe TN-0020, no se liga a ciegas: espera a GT-0020 y el bot dice
+  "debe ser GT-0020". Se liga a TN-0020 solo si es del mismo chofer o la misma
+  unidad (cargó donde no le tocaba).
+- Las letras que sí se leyeron mandan. Si no van con la gasolinera, se liga y la
+  bandeja avisa (`vale_otra_gasolinera`).
+- Dos cargas juntas de gasolineras distintas se separan solas.
+- La captura toma esa sucursal desde que llega, y al ligarse, la de su vale.
+
 ## Conversación
+
+- **Pie de foto** ("km 205830 vale 0020" escrito en la foto): se aplica a esa
+  carga al cerrar la tanda. Se guarda en `whatsapp_mensajes` con `tipo = 'pie'`.
+- **Texto mientras se leen fotos**: espera hasta 14 s a que se cierre la tanda,
+  para no aplicarlo a la carga anterior.
+- **Km o vale distinto al que ya tiene la carga**: no se cambia; el bot pregunta
+  si corrige ("corregir km 99111") o es de la que sigue ("siguiente km 99111").
+  Editar un mensaje cuenta como corregir.
+- **Vale ya usado o cancelado**: se le dice, en vez de "aún no registrado".
 
 - **Foto** (como imagen, o como documento si es imagen): entra a la bandeja con
   `origen = whatsapp`, el teléfono y el chofer. Contesta litros, importe,
@@ -126,7 +158,7 @@ Azure las reparte entre instancias, así que **la tanda se coordina en la base**
     ese chofer sin km más cercano en 2 horas, llegue antes o después.
   - **Km escrito** (`aplicarKm`): si a algún ticket de su última carga (48 h) le
     falta, se le pone directo como corrección a todos sus tickets. Si ya lo
-    tenían, corrige durante las 6 h siguientes a la última foto; después se
+    tenían, durante las 6 h siguientes a la última foto pregunta; después se
     guarda para el siguiente ticket y el bot avisa que, si era corrección,
     conteste "corregir km 205830".
     Antes se guardaba como km suelto que ya no se juntaba con nada: el chofer
@@ -150,11 +182,12 @@ Azure las reparte entre instancias, así que **la tanda se coordina en la base**
 - **Pregunta u otra cosa**: contesta cómo usarlo, pero **a lo más una vez cada
   30 min** (`tomarTurnoAyuda`, en `whatsapp_mensajes` con `tipo = 'ayuda'`,
   para que valga entre instancias). Lo mismo con audios, videos o ubicaciones.
-- **Teléfono desconocido**: contesta que pida en la oficina que lo den de alta.
+- **Teléfono desconocido**: contesta que pida en la oficina que lo den de alta,
+  a lo más una vez al día (un contestador automático hacía un ciclo sin fin).
   No se guarda nada.
 
-Las capturas de WhatsApp no traen sucursal hasta ligarse a su vale: mientras
-esperan vale, solo las ven los roles sin sucursal (admin, editor).
+Una captura de la que no se sabe la gasolinera, las letras ni la sucursal no trae
+sucursal hasta ligarse: mientras, solo la ven los roles sin sucursal (admin, editor).
 
 ## Seguridad
 

@@ -35,6 +35,8 @@ export interface Captura {
   corregida_en: string | null
   vale_numero:  string | null
   vale_id:      number | null
+  /** El folio que debe ser, por su gasolinera o sucursal, si solo se leyó el número. */
+  vale_probable?: string | null
   vale_folio:   string | null
   vale_fecha:   string | null
   /** El vale ya lo gastó otra recarga (capturada a mano): la captura sobra. */
@@ -54,7 +56,7 @@ export interface Captura {
 
 export interface AlertaCaptura {
   tipo: 'repetida_en_bandeja' | 'ya_registrada' | 'posible_registrada'
-      | 'vale_otra_unidad' | 'fecha_vale' | 'precio_raro'
+      | 'vale_otra_unidad' | 'vale_otra_gasolinera' | 'fecha_vale' | 'precio_raro'
   /** Grave: casi seguro sobra o está mal ligada. */
   grave: boolean
   mensaje: string

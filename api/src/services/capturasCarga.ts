@@ -79,7 +79,8 @@ function yaTieneVale(c: Captura, folio: string): boolean {
 
 /** De qué ticket habla: el que dijo, el único, el de ese despacho o al que le falta el dato. */
 function cualTicket(tickets: Captura[], cambios: CorreccionCaptura, dicho: number): Captura | null {
-  if (tickets.length === 1) return tickets[0]
+  // "ticket 2" cuando solo hay uno: no es ese, se pregunta.
+  if (tickets.length === 1) return dicho <= 1 ? tickets[0] : null
   if (dicho > 0) return tickets[dicho - 1] ?? null
   const desp = normalizarDespacho(cambios.despacho ?? null)
   if (desp) {
