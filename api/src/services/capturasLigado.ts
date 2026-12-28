@@ -147,6 +147,9 @@ function diasEntre(desde: string, hasta: string): number {
  * (8471268 y 8471280, con 6 minutos de diferencia, en noviembre de 2026).
  */
 function mismosTanques(a: Captura, b: Captura): boolean {
+  // Dos vales distintos son dos cargas, por parecidos que sean los tickets.
+  const va = numeroDeVale(a.vale_numero), vb = numeroDeVale(b.vale_numero)
+  if (va && vb && va !== vb) return false
   const la = lecturaEfectiva(a), lb = lecturaEfectiva(b)
   if (!la.fecha || la.fecha !== lb.fecha) return false
   if (la.gasolinera_id == null || la.gasolinera_id !== lb.gasolinera_id) return false
@@ -162,7 +165,7 @@ function mismosTanques(a: Captura, b: Captura): boolean {
 }
 
 /** Km que pueden diferir entre el vale (escrito a mano) y el ticket de la misma carga. */
-const KM_TOLERANCIA_VALE = 50
+export const KM_TOLERANCIA_VALE = 50
 
 /** El km escrito en el vale y el del ticket son el mismo (a KM_TOLERANCIA_VALE). */
 function mismoKm(ticket: Captura, vale: Captura): boolean {
@@ -306,6 +309,20 @@ export async function fusionarRepetidas(): Promise<void> {
   }
 }
 
+/**
+ * Las mismas capturas, con cada ticket descartado por repetido cambiado por el
+ * que se quedó en su lugar (`fusionarRepetidas`). Sin esto, al chofer que manda
+ * otra foto del mismo ticket se le pedía "la foto del ticket".
+ */
+export async function vigentes(ids: number[]): Promise<number[]> {
+  const capturas = await capturasRepo.findByIds(ids)
+  const repetidas = capturas.filter((c) => c.estado === 'descartada')
+  if (!repetidas.length) return ids
+  const pendientes = await capturasRepo.findPendientes()
+  const queda = new Map(repetidas.map((c) => [c.id, pendientes.find((p) => mismoTicket(p, c))?.id ?? c.id]))
+  return [...new Set(ids.map((id) => queda.get(id) ?? id))]
+}
+
 async function fusionar(quedaId: number, otra: Captura, pendientes: Captura[]): Promise<void> {
   // El tablero de la otra foto es el km de este mismo ticket. Se mueve ANTES
   // de descartarla: `arrastrarTableros` descarta los que se quedan sin ticket.
@@ -369,7 +386,9 @@ export async function juntarTableros(telefono: string): Promise<void> {
   })
   const usados = new Set<number>()
   for (const t of tableros) {
-    const ticket = sinKm
+    // El que llegó con varias cargas no se reparte por cercanía: solo va con un
+    // ticket que traiga su mismo km.
+    const ticket = t.lectura.sin_adivinar ? undefined : sinKm
       .filter((k) => !usados.has(k.id) && horas(k.creado_en, t.creado_en) <= HORAS_TABLERO)
       .sort((a, b) => horas(a.creado_en, t.creado_en) - horas(b.creado_en, t.creado_en))[0]
     if (!ticket) {

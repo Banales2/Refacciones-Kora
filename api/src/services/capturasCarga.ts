@@ -153,7 +153,9 @@ export function repartir(
     for (const c of carga) if (!yaTieneVale(c, cambios.vale_folio)) poner(c, { vale_folio: cambios.vale_folio })
     r.aplicados.vale_folio = cambios.vale_folio
   }
-  if (cambios.nota) {
+  // Si el dato no tuvo a dónde ir, la nota hablaba de él: se vuelve a preguntar
+  // y no se guarda nada a medias.
+  if (cambios.nota && !(r.pendiente && !Object.keys(r.aplicados).length)) {
     poner(ultima, { nota: cambios.nota })
     r.aplicados.nota = cambios.nota
   }

@@ -154,6 +154,11 @@ export interface LecturaTicket {
    * al revisar se vea junto a él como evidencia del km.
    */
   junto_a?:      number
+  /**
+   * Solo en una captura de tablero: llegó con otras y no se sabe de cuál carga
+   * es. No se le pone a ningún ticket por cercanía; lo acomoda la oficina.
+   */
+  sin_adivinar?: boolean
 }
 
 /**

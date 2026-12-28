@@ -43,6 +43,13 @@ Azure las reparte entre instancias, así que **la tanda se coordina en la base**
   2026). Ahora, con la tanda completa, el tablero va con sus tickets y les da
   el km a los que no lo traen (`cerrarTablerosDeTanda`); después
   `juntarTableros` atiende el km que cruza de tanda (tablero mandado solo).
+- **Varias cargas en una tanda** (más de un número de vale): cada tablero va solo
+  con la carga que trae su mismo km, en el ticket o escrito en el vale; o, si
+  queda un tablero y una carga sin km, con esa. Lo demás no se adivina
+  (`sin_adivinar` en la lectura): lo acomoda la oficina. Antes el último km se
+  les ponía a todas las cargas (diciembre de 2026). La respuesta da el km y el
+  vale de cada ticket y pide mandar una carga a la vez. Si es una sola carga con
+  dos tableros que no dicen lo mismo, se le pregunta el km.
 - Un tablero sin ticket que le falte km, pero con el **mismo km** que un ticket
   reciente del chofer, se ata a ese ticket como evidencia en vez de quedarse
   suelto.
@@ -80,7 +87,8 @@ Azure las reparte entre instancias, así que **la tanda se coordina en la base**
   vale), cierra con ejemplos de cómo corregir ("km 205830", "litros 116.3",
   "importe 2450.50", "vale 0020"): un chofer nuevo no sabe que basta el nombre
   del dato y el número. Si falta algo, el renglón "Falta:" ya trae el formato.
-  - La misma foto otra vez: "Esa foto ya la tenía".
+  - La misma foto otra vez: "Esa foto ya la tenía". Otra foto del mismo ticket:
+    se deja una sola, y se contesta con el ticket que quedó (`vigentes`).
   - No es ticket, vale ni tablero: le dice **cuál** foto fue y qué se ve
     ("La segunda foto (una llanta) no parece ticket, vale ni tablero…"), que
     la reenvíe si sí era una de esas, o que no pasa nada si no venía al caso.
@@ -98,6 +106,12 @@ Azure las reparte entre instancias, así que **la tanda se coordina en la base**
   la última foto, que podía ser la del vale (diciembre de 2026). Se guarda en
   `correccion`, aparte de lo leído; en la bandeja sale "Corregido por el chofer:
   Km: 205803 → 205830". Escribir el vale lo liga.
+  - **Un número solo** va al dato que falta, si falta uno. Como litros,
+    "116.300" es 116.3 (así lo imprime el ticket), no 116300. Con ceros a la
+    izquierda ("0020") es el vale, aunque se haya preguntado el km. Litros de
+    2000 o más, o un km fuera de rango, no se guardan: se le pide revisarlo.
+  - Si algo falla al atender el texto (la IA o la base), se le pide que lo mande
+    otra vez.
 - **Kilometraje aparte** (ver "Una respuesta por tanda" para cómo se junta): muchos tickets traen el km en 0 (el despachador no
   lo tecleó). Un km en ceros cuenta como "no viene", y el lector lo busca en el
   vale. Si tampoco está, el bot lo pide. El chofer lo manda como **foto del
@@ -159,7 +173,11 @@ esperan vale, solo las ven los roles sin sucursal (admin, editor).
     estaba en la bandeja, se usa esa captura sin volver a leerla.
   - Foto leída pero sin respuesta: solo se contesta la tanda.
   - Lo ya atendido se ignora. Una foto a medias deja de retomarse a las 24 h.
-  - Un texto ya anotado no se retoma: si falla a la mitad, el chofer lo repite.
+  - Un texto ya anotado no se retoma: si falla a la mitad, se le avisa al chofer
+    para que lo repita.
+- **Respuesta que Meta no acepta.** Si falla la red o contesta 429 o 5xx, se
+  intenta una vez más. Un 4xx (token vencido) no se repite. Todo queda en el
+  diagnóstico como `envio_fallido`.
 
 ## Configuración
 
