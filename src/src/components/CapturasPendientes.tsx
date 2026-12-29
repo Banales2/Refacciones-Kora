@@ -258,7 +258,16 @@ function FilaCaptura({ c, puedeAprobar, lapizVale = true }: {
 
 // ── Revisar y aprobar las capturas de un vale ───────────────────────────────
 
-function RevisarModal({ capturas, onClose }: { capturas: Captura[]; onClose: () => void }) {
+/** Cambia si el chofer corrige algo o si llega o se quita una foto de la carga. */
+const versionDe = (grupo: Captura[]) =>
+  grupo.map((c) => `${c.id}:${c.corregida_en ?? ''}`).sort().join('|')
+
+function RevisarModal({ capturas, onActualizar, onClose }: {
+  capturas: Captura[]
+  /** La carga cambió desde que se abrió: vuelve a abrirla con lo nuevo. */
+  onActualizar?: () => void
+  onClose: () => void
+}) {
   const valeId = capturas[0].vale_id!
   const valesQuery = useValesGasolina()
   const vale = valesQuery.data?.data.find((v) => v.id === valeId)
@@ -295,6 +304,17 @@ function RevisarModal({ capturas, onClose }: { capturas: Captura[]; onClose: () 
   return (
     <Modal opened onClose={onClose} size="xl" title={`Revisar vale ${vale?.folio ?? ''}`}>
       <Stack gap="md">
+        {onActualizar && !aprobar.isPending && (
+          <Alert color="orange" title="Esta carga cambió mientras la revisabas">
+            <Stack gap="xs" align="flex-start">
+              <Text size="sm">
+                El chofer corrigió un dato o llegó otra foto. Actualiza para verlo; lo que hayas escrito
+                aquí se vuelve a llenar con los datos nuevos.
+              </Text>
+              <Button size="xs" color="orange" onClick={onActualizar}>Actualizar</Button>
+            </Stack>
+          </Alert>
+        )}
         <SimpleGrid cols={{ base: 2, sm: Math.min(capturas.length, 3) }} spacing="xs">
           {capturas.filter((c) => c.tiene_foto).map((c) => (
             <a key={c.id} href={urlFotoCaptura(c.id)} target="_blank" rel="noreferrer">
@@ -359,6 +379,7 @@ function RevisarModal({ capturas, onClose }: { capturas: Captura[]; onClose: () 
               if (cambiandoUnidad) return
               await aprobar.mutateAsync({
                 captura_ids: capturas.map((c) => c.id), vehiculo_id: vehiculo.id, recarga: payload,
+                corregidas: Object.fromEntries(capturas.map((c) => [c.id, c.corregida_en])),
               })
               onClose()
             }}
@@ -711,6 +732,9 @@ export default function CapturasPendientes() {
     }
     return { listas: [...porVale.values()], esperando: agruparEsperando(sinVale) }
   }, [data])
+  // Lo que se revisa no cambia solo (el formulario ya está lleno): se avisa.
+  const alDia = revisando && listas.find((g) => g[0].vale_id === revisando[0].vale_id)
+  const cambio = alDia && versionDe(alDia) !== versionDe(revisando) ? alDia : null
   const cargaAbierta = abierta == null ? null : esperando.find((g) => g.some((c) => c.id === abierta)) ?? null
 
   return (
@@ -792,7 +816,12 @@ export default function CapturasPendientes() {
           </>
         )}
 
-      {revisando && <RevisarModal capturas={revisando} onClose={() => setRevisando(null)} />}
+      {revisando && (
+        <RevisarModal
+          key={versionDe(revisando)} capturas={revisando} onClose={() => setRevisando(null)}
+          onActualizar={cambio ? () => setRevisando(cambio) : undefined}
+        />
+      )}
       {cargaAbierta && (
         <CorregirCargaModal
           key={cargaAbierta[0].id} grupo={cargaAbierta} puedeAprobar={puedeAprobar} onClose={() => setAbierta(null)}

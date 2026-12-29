@@ -1,0 +1,194 @@
+INSTRUCCIONES PARA CREAR UN VIDEO: CÓMO USAR EL BOT DE WHATSAPP DE CHOFERES
+Transportes Kora
+
+Eres quien va a producir este video. Haz un tutorial corto con todo lo que sigue.
+Si te falta una imagen marcada como "LA ENTREGA LA EMPRESA", pídela antes de
+empezar. No inventes funciones del bot ni cambies el texto de sus mensajes.
+
+
+1. OBJETIVO Y PÚBLICO
+---------------------
+- Público: choferes de camión y tráiler en México. Muchos lo verán en el celular,
+  con ruido, y algunos usan poco la tecnología.
+- Al terminar, el chofer debe saber:
+  a) Qué 3 fotos mandar en cada carga de combustible: vale, ticket y tablero.
+  b) Cómo tomarlas para que se puedan leer.
+  c) Cómo dar un dato que falta o corregir uno equivocado.
+- Mensaje central: "Tres fotos por carga: vale, ticket y tablero".
+
+
+2. FORMATO Y CALIDAD
+--------------------
+- Vertical 9:16, 1080 x 1920 px, 30 cuadros por segundo.
+- Duración: entre 90 y 110 segundos.
+- Archivo: MP4, video H.264, audio AAC. Máximo 16 MB, para mandarlo por WhatsApp.
+- Entregar también una versión de máxima calidad, sin límite de peso, y los
+  subtítulos en archivo .srt.
+- Subtítulos en español SIEMPRE visibles, grandes (mínimo 55 px de alto), máximo
+  2 renglones. El video se debe entender sin sonido.
+- Deja libres 250 px arriba y 300 px abajo: nada importante ahí.
+- El texto de los chats debe leerse en un celular: acerca la cámara al mensaje
+  del que se habla y déjalo quieto al menos 3 segundos.
+
+
+3. ESTILO
+---------
+- Voz en español de México, clara, amable y sin prisa. Trato de "tú".
+- Palabras sencillas. Di "foto", "mensaje" y "oficina"; no digas "sistema",
+  "captura", "base de datos" ni "inteligencia artificial".
+- Fondo limpio, un solo color de acento, texto oscuro sobre claro.
+- Verde con palomita para lo correcto; rojo con tache para lo incorrecto.
+  Usa siempre el símbolo además del color.
+- Música instrumental suave, muy por debajo de la voz, y con licencia de uso.
+- Nadie debe aparecer usando el celular mientras maneja. El vehículo siempre está
+  estacionado y fuera de la zona de bombas.
+
+
+4. IMÁGENES QUE SE NECESITAN
+----------------------------
+A) LA ENTREGA LA EMPRESA (fotos reales, no generadas)
+
+  1. Logotipo: PNG con fondo transparente, mínimo 1000 px de ancho, o SVG.
+  2. Vale de gasolina BIEN tomado: hoja completa, folio rojo visible y datos llenos.
+  3. Ticket de la bomba BIEN tomado: completo, extendido y legible.
+  4. Tablero BIEN tomado: kilometraje TOTAL visible, sin reflejo.
+  5. Vale MAL tomado: con el ticket encima, tapando el folio.
+  6. Ticket MAL tomado: borroso o cortado.
+  7. Tablero MAL tomado: con reflejo, o mostrando el TRIP en vez del total.
+  8. Opcional: camión de la empresa estacionado, para la portada y el cierre.
+  9. Número de WhatsApp del bot y el nombre con el que aparece.
+
+  Calidad de estas fotos:
+  - Originales de la cámara, mínimo 1500 px en el lado corto, JPG o PNG.
+  - Mandarlas como archivo o documento, no como foto de WhatsApp (la comprime).
+  - Buena luz, sin flash directo, de frente y enfocadas.
+  - Las malas (5, 6 y 7) también en buena resolución: que se note que el error es
+    cómo se tomó la foto.
+
+  Privacidad:
+  - Usar un vale y un ticket de muestra, con datos inventados. Si son reales,
+    tapar nombre, firma, placas, número de tarjeta, autorización y teléfonos.
+  - De preferencia, que coincidan con los datos de ejemplo de la sección 5.
+
+B) LAS CREAS TÚ
+
+  - Recreación del chat de WhatsApp con los textos exactos de la sección 5.
+  - Iconos: vale, ticket, tablero, palomita, tache, lápiz y cámara.
+  - Marcos y flechas animadas para señalar el folio, los litros y el kilometraje.
+  - NO generes con IA vales, tickets ni tableros: salen con letras y números
+    falsos y confunden. Si no hay foto real, usa un dibujo sencillo.
+
+
+5. DATOS DE EJEMPLO Y MENSAJES EXACTOS
+--------------------------------------
+Usa siempre los mismos datos inventados:
+  Vale TN-0020 | 116.300 litros | $2,900.00 | despacho 8471268
+  Fecha 2026-12-28, 10:00 | Kilometraje 205830
+
+MENSAJE A - carga completa (responde a las 3 fotos):
+  Recibido ✅ (3 fotos)
+  Ticket: 116.300 L · $2,900.00 · desp. 8471268 · 2026-12-28 10:00
+  Km: 205,830
+  Vale: TN-0020
+  Si algo está mal, contéstame con el nombre del dato y el número correcto. Por ejemplo:
+  corregir km 205830
+  litros 116.3
+  importe 2450.50
+  corregir vale 0020
+
+MENSAJE B - falta el kilometraje (responde a vale y ticket):
+  Recibido ✅ (2 fotos)
+  Ticket: 116.300 L · $2,900.00 · desp. 8471268 · 2026-12-28 10:00
+  Vale: TN-0020
+  Falta: el km ("km 205830" o foto del tablero).
+  Si algo está mal, contéstame con el dato correcto.
+
+  El chofer escribe:  km 205830
+
+MENSAJE C - respuesta al dato que faltaba:
+  Anotado ✏️ km 205,830 para tu carga del 2026-12-28 (vale TN-0020). La oficina lo verá al revisar.
+
+  Para corregir, el chofer escribe:  corregir km 205880
+
+MENSAJE D - respuesta a la corrección:
+  Anotado ✏️ km 205,880 para tu carga del 2026-12-28 (vale TN-0020). La oficina lo verá al revisar.
+
+
+6. GUION, ESCENA POR ESCENA
+---------------------------
+ESCENA 1 (0:00 - 0:08) Portada
+  Imagen: camión estacionado o fondo limpio, con el logotipo.
+  Texto:  Reporta tu carga por WhatsApp
+  Voz:    "¿Cargaste combustible? Repórtalo por WhatsApp con tres fotos."
+
+ESCENA 2 (0:08 - 0:20) Las tres fotos
+  Imagen: aparecen una por una las fotos buenas 2, 3 y 4, numeradas.
+  Texto:  1 Vale · 2 Ticket · 3 Tablero
+  Voz:    "Son tres: el vale completo, el ticket de la bomba, y el tablero con el
+          kilometraje."
+
+ESCENA 3 (0:20 - 0:42) Cómo tomarlas
+  Imagen: cada foto mala con tache junto a la buena con palomita: 5 y 2, 6 y 3,
+          7 y 4. Señala con un marco el folio, los litros y el kilometraje total.
+  Texto:  Vale: completo, sin nada encima
+          Ticket: extendido y sin cortar
+          Tablero: kilometraje total, no el TRIP
+  Voz:    "El vale, completo y sin nada encima: que se vea el folio. El ticket,
+          extendido y sin cortar. Y en el tablero, el kilometraje total, no el
+          del viaje. Con buena luz y sin moverte."
+
+ESCENA 4 (0:42 - 0:58) Mandarlas
+  Imagen: el chat; se mandan las 3 fotos juntas y llega el MENSAJE A.
+  Texto:  Manda las 3 juntas y espera la respuesta
+  Voz:    "Manda las tres juntas y espera unos segundos. El bot te contesta con lo
+          que leyó: revisa que los litros, el importe y el kilometraje estén bien."
+
+ESCENA 5 (0:58 - 1:12) Si falta algo
+  Imagen: el chat con el MENSAJE B; resalta el renglón "Falta:". El chofer escribe
+          "km 205830" y llega el MENSAJE C.
+  Texto:  ¿Falta algo? Mándalo
+  Voz:    "Si falta algo, el bot te lo dice. Mándale la foto, o escribe el dato.
+          Por ejemplo: ka eme, y el número."
+
+ESCENA 6 (1:12 - 1:26) Si algo está mal
+  Imagen: el chofer escribe "corregir km 205880" y llega el MENSAJE D.
+  Texto:  corregir km 205880
+  Voz:    "¿Un dato salió mal? Escribe corregir, el nombre del dato y el número
+          correcto."
+
+ESCENA 7 (1:26 - 1:38) Dos consejos
+  Imagen: dos cargas separadas con una flecha entre ellas; después, un icono de
+          audio con tache.
+  Texto:  Una carga a la vez
+          Solo fotos y texto, no audios
+  Voz:    "Si hiciste dos cargas, manda una, espera la respuesta y luego manda la
+          otra. Y recuerda: el bot no escucha audios."
+
+ESCENA 8 (1:38 - 1:48) Cierre
+  Imagen: logotipo, los 3 iconos y el número del bot: [NÚMERO DEL BOT].
+  Texto:  Vale + Ticket + Tablero
+          Guarda este número
+  Voz:    "Vale, ticket y tablero. Guarda este número. Y siempre con el camión
+          estacionado."
+
+
+7. DATOS CORRECTOS (no los contradigas)
+---------------------------------------
+- Solo funciona con el celular que el chofer tiene registrado en la oficina. Si el
+  bot dice que no está registrado, debe pedir en la oficina que lo den de alta.
+- Escribir el número del vale NO sustituye la foto del vale.
+- Recibido no quiere decir aprobado: la oficina revisa después cada carga.
+- El bot no lee audios, videos ni fotos de "ver una vez".
+- El bot no autoriza cargas, no da saldo y no atiende emergencias. No lo sugieras.
+
+
+8. REVISIÓN ANTES DE ENTREGAR
+-----------------------------
+[ ] Se entiende sin sonido.
+[ ] Los mensajes del bot son idénticos a los de la sección 5.
+[ ] Los datos son los mismos en todo el video.
+[ ] No se ven nombres, placas, tarjetas ni teléfonos reales (salvo el del bot).
+[ ] Se ve el número correcto del bot, no el texto [NÚMERO DEL BOT].
+[ ] Nadie usa el celular manejando ni junto a las bombas.
+[ ] La versión para WhatsApp pesa menos de 16 MB.
+[ ] Dura entre 90 y 110 segundos.

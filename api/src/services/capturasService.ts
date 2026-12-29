@@ -107,13 +107,16 @@ export async function crearDesdeFoto(
  * varias instancias y se reinicia, y el ticket puede caer en otra. Se junta
  * con su ticket como la foto del tablero (`juntarTableros`).
  */
-export async function crearKmSuelto(telefono: string, conductorId: number | null, km: number): Promise<Captura> {
+export async function crearKmSuelto(
+  telefono: string, conductorId: number | null, km: number, paraSiguiente = false,
+): Promise<Captura> {
   const lectura: LecturaTicket = {
     contenido: 'tablero', tickets_en_foto: 0, fecha: null, hora: null, litros: null, importe: null,
     producto: null, despacho: null, kilometraje: km, placas: null, estacion: null, permiso_cre: null,
     gasolinera_id: null, vale_folio: null, vale_fecha: null, vale_chofer: null, vale_sucursal: null, vale_placas: null,
     conductor_id: null, vehiculo_id: null, vehiculo_label: null, sucursal_id: null,
     avisos: ['Km que el chofer escribió por WhatsApp (sin foto del tablero).'],
+    ...(paraSiguiente ? { para_siguiente: true } : {}),
   }
   const id = await repo.create({
     creadoPor: `whatsapp:${telefono}`, origen: 'whatsapp', telefono, conductorId, sucursalId: null,
@@ -190,9 +193,15 @@ export async function descartar(id: number, motivo: string | null, quien: string
  *
  * Si dos personas aprueban a la vez, el índice de un vale por recarga
  * (migración 079) detiene la segunda antes de que haya dos recargas.
+ *
+ * `corregidas` es la `corregida_en` de cada captura cuando se abrió la pantalla.
+ * Si el chofer corrigió después (el bot ya le dijo "Anotado") o llegó otra foto
+ * de la carga, no se aprueba con lo viejo: se pide revisar otra vez. Opcional:
+ * una pantalla sin actualizar no la manda.
  */
 export async function aprobar(
   ids: number[], vehiculoId: number, recarga: RecargaCreate, quien: string, alcance: Alcance,
+  corregidas?: Record<string, string | null>,
 ) {
   const unicos = [...new Set(ids)]
   const capturas = await Promise.all(unicos.map((id) => exigir(id, alcance)))
@@ -201,6 +210,16 @@ export async function aprobar(
     if (c.vale_id == null) throw new ValidationError('Una de las capturas todavía no tiene vale')
     if (c.vale_id !== recarga.vale_id) {
       throw new ValidationError('Las capturas son de otro vale que el de la recarga')
+    }
+  }
+  if (corregidas) {
+    const cuando = (f: string | Date | null | undefined) => (f ? new Date(f).getTime() : null)
+    if (capturas.some((c) => cuando(c.corregida_en) !== cuando(corregidas[c.id]))) {
+      throw new ConflictError('El chofer o la oficina corrigió esta carga mientras la revisabas. Actualízala y revisa los datos.')
+    }
+    const delVale = (await repo.findPendientes()).filter((c) => c.vale_id === recarga.vale_id && !unicos.includes(c.id))
+    if (soloDeSucursal(delVale, alcance).length) {
+      throw new ConflictError('Llegó otra foto de esta carga mientras la revisabas. Actualízala y revisa los datos.')
     }
   }
   const creada = await recargasService.create(vehiculoId, recarga, quien)

@@ -10,7 +10,7 @@
     "prestart": "npm run clean && npm run build",
     "start": "func start",
     "azurite": "azurite --silent",
-    "test": "echo \"No tests yet...\""
+    "test": "node scripts/probar-bot-whatsapp.js"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.15.0",

@@ -106,16 +106,22 @@ acuerdo); TN, GT y SV tienen respaldo escrito para cuando no hay historia.
 
 - **Pie de foto** ("km 205830 vale 0020" escrito en la foto): se aplica a esa
   carga al cerrar la tanda. Se guarda en `whatsapp_mensajes` con `tipo = 'pie'`.
+  En una foto del tablero mandada sola, el km escrito manda sobre el leído, y
+  sirve aunque la foto salga ilegible (`atenderPieDeTablero`).
 - **La foto del vale completo es obligatoria** (`capturasCarga.fotoDelVale`): el
   folio más dos de sus datos (fecha, chofer, placas, sucursal). Escribir el número
   liga la carga, pero no la completa: el bot sigue pidiendo la foto, en "Falta:",
   al anotar el número y en "¿ya quedó?". Si el vale sale tapado o cortado, pide
   otra. No bloquea: la carga entra a la bandeja igual. La foto que llega después
   se junta sola hasta por 48 h si es su única carga sin vale (`juntarValePedido`).
+  También al revés: el vale mandado al recibirlo se junta con el ticket que llega
+  después, si es su único vale sin ticket y la gasolinera, la fecha y el km no lo
+  contradicen.
 - **Texto mientras se leen fotos**: espera hasta 14 s a que se cierre la tanda,
   para no aplicarlo a la carga anterior.
 - **Km o vale distinto al que ya tiene la carga**: no se cambia; el bot pregunta
   si corrige ("corregir km 99111") o es de la que sigue ("siguiente km 99111").
+  Ese km solo va con un ticket que llegue después, aunque al anterior le falte.
   Editar un mensaje cuenta como corregir.
 - **Vale ya usado o cancelado**: se le dice, en vez de "aún no registrado".
 
@@ -217,6 +223,12 @@ sucursal hasta ligarse: mientras, solo la ven los roles sin sucursal (admin, edi
 - **Respuesta que Meta no acepta.** Si falla la red o contesta 429 o 5xx, se
   intenta una vez más. Un 4xx (token vencido) no se repite. Todo queda en el
   diagnóstico como `envio_fallido`.
+
+## Prueba
+
+`cd api; npm run build; npm test` simula conversaciones completas
+(`scripts/probar-bot-whatsapp.js`) con la base, Meta y la IA en memoria: no
+necesita claves ni manda mensajes. No prueba la lectura de fotos ni el SQL.
 
 ## Configuración
 

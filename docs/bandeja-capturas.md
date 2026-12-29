@@ -174,4 +174,4 @@ El responsable solo ve las de su sucursal.
 | `GET /api/capturas/{id}/foto` | la foto |
 | `POST /api/capturas/{id}/correccion` | campos que cambian |
 | `POST /api/capturas/{id}/descartar` | `{ motivo? }` |
-| `POST /api/capturas/aprobar` | `{ captura_ids, vehiculo_id, recarga }` |
+| `POST /api/capturas/aprobar` | `{ captura_ids, vehiculo_id, recarga, corregidas? }` |

@@ -471,10 +471,13 @@ export async function juntarTableros(telefono: string): Promise<void> {
   })
   const usados = new Set<number>()
   for (const t of tableros) {
+    // "siguiente km …": solo un ticket que haya llegado después.
+    const leToca = (k: Captura) => (!t.lectura.para_siguiente || k.id > t.id)
+      && horas(k.creado_en, t.creado_en) <= HORAS_TABLERO
     // El que llegó con varias cargas no se reparte por cercanía: solo va con un
     // ticket que traiga su mismo km.
     const ticket = t.lectura.sin_adivinar ? undefined : sinKm
-      .filter((k) => !usados.has(k.id) && horas(k.creado_en, t.creado_en) <= HORAS_TABLERO)
+      .filter((k) => !usados.has(k.id) && leToca(k))
       .sort((a, b) => horas(a.creado_en, t.creado_en) - horas(b.creado_en, t.creado_en))[0]
     if (!ticket) {
       // Ningún ticket le falta km, pero uno reciente del chofer trae el MISMO
@@ -485,7 +488,7 @@ export async function juntarTableros(telefono: string): Promise<void> {
         .filter((k) => {
           const l = lecturaEfectiva(k)
           return (l.litros != null || l.importe != null) && l.kilometraje != null
-            && Math.round(l.kilometraje) === km && horas(k.creado_en, t.creado_en) <= HORAS_TABLERO
+            && Math.round(l.kilometraje) === km && leToca(k)
         })
         .sort((a, b) => horas(a.creado_en, t.creado_en) - horas(b.creado_en, t.creado_en))[0]
       if (igual) await atarTablero(t, igual, 'Tablero con el mismo km que este ticket.')
@@ -592,20 +595,25 @@ export async function ligarEsperando(): Promise<void> {
   }
 }
 
-/** Horas que se espera la foto del vale que el bot le pidió al chofer. */
+/** Horas que pueden pasar entre la foto del vale y la de su ticket, mandadas aparte. */
 const HORAS_VALE_PEDIDO = 48
 
 /**
  * La foto del vale que el bot pidió, mandada después y sola. Puede tardar más
  * que los minutos de `mismoChofer`; se junta si el chofer tiene UNA sola carga
  * sin vale y nada la contradice (gasolinera, fecha). Con dos, no se adivina.
+ *
+ * También al revés: mandó el vale al recibirlo y el ticket hasta que cargó.
  */
 export async function juntarValePedido(telefono: string, ids: number[]): Promise<void> {
   const mias = (await capturasRepo.findPendientes()).filter((c) => c.origen === 'whatsapp' && c.telefono === telefono)
   const deTicket = (c: Captura) => { const l = lecturaEfectiva(c); return l.litros != null || l.importe != null }
   const nuevas = mias.filter((c) => ids.includes(c.id))
-  const vale = nuevas.find((c) => c.lectura.contenido === 'vale' && numeroDeVale(c.vale_numero))
-  if (!vale || nuevas.some(deTicket)) return
+  const alReves = nuevas.some(deTicket)
+  const vale = alReves
+    ? valePrevio(mias, nuevas, deTicket)
+    : nuevas.find((c) => c.lectura.contenido === 'vale' && numeroDeVale(c.vale_numero))
+  if (!vale) return
   const n = numeroDeVale(vale.vale_numero)
   if (nuevas.some((c) => numeroDeVale(c.vale_numero) && numeroDeVale(c.vale_numero) !== n)) return
   if (mias.some((c) => deTicket(c) && numeroDeVale(c.vale_numero) === n)) return
@@ -618,10 +626,13 @@ export async function juntarValePedido(telefono: string, ids: number[]): Promise
   for (const c of sinVale) {
     const esperadas = letrasPorLugar(c, series)
     if ((letras && esperadas && letras !== esperadas) || fechaNoCuadra(c, vale)) return
+    if (alReves && kmNoCuadra(c, vale)) return
   }
   for (const c of sinVale) {
-    const avisos = [...c.lectura.avisos,
-      `El chofer mandó después la foto del vale ${vale.vale_folio ?? vale.vale_numero}; era su única carga sin vale.`]
+    const folio = vale.vale_folio ?? vale.vale_numero
+    const avisos = [...c.lectura.avisos, alReves
+      ? `El chofer había mandado antes la foto del vale ${folio}; era su único vale sin ticket.`
+      : `El chofer mandó después la foto del vale ${folio}; era su única carga sin vale.`]
     if (placasNoCuadran(c, vale)) {
       avisos.push(`Las placas del ticket (${lecturaEfectiva(c).placas}) no son las del vale `
         + `(${vale.lectura.vale_placas}). Revisa la unidad al aprobar.`)
@@ -629,6 +640,27 @@ export async function juntarValePedido(telefono: string, ids: number[]): Promise
     await capturasRepo.heredarVale(c.id, vale.vale_numero!, vale.vale_id, { ...c.lectura, avisos })
   }
   await arrastrarTableros()
+}
+
+/**
+ * El vale que el chofer mandó antes que estos tickets: el único suyo que sigue
+ * sin ticket y sin gastar. Null si hay más de uno, o si los tickets ya traen número.
+ */
+function valePrevio(mias: Captura[], nuevas: Captura[], deTicket: (c: Captura) => boolean): Captura | null {
+  if (nuevas.some((c) => numeroDeVale(c.vale_numero))) return null
+  const conTicket = new Set(mias.filter(deTicket).map((c) => numeroDeVale(c.vale_numero)))
+  const libres = mias.filter((c) => c.lectura.contenido === 'vale' && numeroDeVale(c.vale_numero)
+    && !c.vale_usado && !conTicket.has(numeroDeVale(c.vale_numero)))
+  const distintos = new Set(libres.map((c) => numeroDeVale(c.vale_numero)))
+  const ligados = new Set(libres.map((c) => c.vale_id).filter((v) => v != null))
+  if (distintos.size !== 1 || ligados.size > 1) return null
+  return libres.find((c) => c.vale_id != null) ?? libres[0]
+}
+
+/** El km escrito en el vale y el del ticket se contradicen: son dos cargas. */
+function kmNoCuadra(ticket: Captura, vale: Captura): boolean {
+  const kt = lecturaEfectiva(ticket).kilometraje, kv = lecturaEfectiva(vale).kilometraje
+  return kt != null && kv != null && Math.abs(kt - kv) > KM_TOLERANCIA_VALE
 }
 
 // ── La tanda de WhatsApp ────────────────────────────────────────────────────

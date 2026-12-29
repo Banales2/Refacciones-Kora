@@ -159,6 +159,11 @@ export interface LecturaTicket {
    * es. No se le pone a ningún ticket por cercanía; lo acomoda la oficina.
    */
   sin_adivinar?: boolean
+  /**
+   * Solo en un km escrito: el chofer dijo "siguiente km …". No se le pone a
+   * ningún ticket que ya hubiera mandado, aunque le falte el km.
+   */
+  para_siguiente?: boolean
 }
 
 /**

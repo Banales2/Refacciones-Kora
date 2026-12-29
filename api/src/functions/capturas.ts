@@ -132,6 +132,8 @@ const AprobarSchema = z.object({
   captura_ids: z.array(z.coerce.number().int().positive()).min(1).max(10),
   vehiculo_id: z.coerce.number().int().positive(),
   recarga: RecargaCreateSchema,
+  // La `corregida_en` de cada captura al abrir la revisión, por su id.
+  corregidas: z.record(z.string().regex(/^\d+$/), z.string().max(40).nullable()).optional(),
 })
 
 app.http('capturas-aprobar', {
@@ -145,7 +147,8 @@ app.http('capturas-aprobar', {
       // Si al revisar se cambió la unidad, el vale pasa a esa: va a la bitácora
       // como edición del vale, igual que en `recarga-create`.
       const valeAntes = data.recarga.corregir_vale ? await capturar('vales_gasolina', data.recarga.vale_id) : null
-      const creada = await service.aprobar(data.captura_ids, data.vehiculo_id, data.recarga, user.userDetails, alcance)
+      const creada = await service.aprobar(
+        data.captura_ids, data.vehiculo_id, data.recarga, user.userDetails, alcance, data.corregidas)
       await audit({
         user,
         accion: 'CREAR',

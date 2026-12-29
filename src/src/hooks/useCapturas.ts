@@ -141,12 +141,16 @@ export function useDescartarCaptura() {
 export function useAprobarCapturas() {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: (d: { captura_ids: number[]; vehiculo_id: number; recarga: RecargaPayload }) =>
+    mutationFn: (d: { captura_ids: number[]; vehiculo_id: number; recarga: RecargaPayload
+      /** La `corregida_en` que se revisó, por id: si cambió, la API no aprueba. */
+      corregidas: Record<string, string | null> }) =>
       api.post<{ data: Recarga }>('/capturas/aprobar', d).then((r) => r.data),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['capturas'] })
       qc.invalidateQueries({ queryKey: ['recargas'] })
       qc.invalidateQueries({ queryKey: ['vales-gasolina'] })
     },
+    // Si la carga cambió mientras se revisaba, traer lo nuevo de una vez.
+    onError: () => qc.invalidateQueries({ queryKey: ['capturas'] }),
   })
 }

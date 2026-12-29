@@ -273,8 +273,8 @@ async function cargaAlrededor(tel: string, ultima: Captura): Promise<CargaChofer
 const sinKm = (c: Captura) => lecturaEfectiva(c).kilometraje == null
 
 /** Guarda un km suelto y lo junta con su ticket. Devuelve la respuesta. */
-async function aplicarKmSuelto(tel: string, km: number): Promise<string> {
-  const c = await capturasService.crearKmSuelto(tel, null, km)
+async function aplicarKmSuelto(tel: string, km: number, paraSiguiente = false): Promise<string> {
+  const c = await capturasService.crearKmSuelto(tel, null, km, paraSiguiente)
   const ahora = await capturasRepo.findById(c.id)
   const esperando = ahora?.estado === 'pendiente' && !ahora.vale_numero && ahora.lectura.junto_a == null
   return esperando
@@ -751,10 +751,17 @@ async function atenderPies(tel: string, ids: number[], pies: string[]): Promise<
   for (const pie of utiles) {
     const citado = `"${pie.slice(0, 80)}"`
     try {
-      const ultima = (await capturasRepo.findByIds(ids))
-        .filter((c) => c.estado === 'pendiente' && c.lectura.contenido !== 'tablero').pop()
+      const pendientes = (await capturasRepo.findByIds(ids)).filter((c) => c.estado === 'pendiente')
+      const ultima = pendientes.filter((c) => c.lectura.contenido !== 'tablero').pop()
       const carga = ultima && !varias ? await cargaAlrededor(tel, ultima) : null
       const valor = numeroSolo(pie)
+      if (!ultima && !varias) {
+        const nota = await atenderPieDeTablero(tel, pie, valor, pendientes.pop())
+        if (nota !== undefined) {
+          if (nota) notas.push(nota)
+          continue
+        }
+      }
       if (valor != null && carga) {
         notas.push(await atenderNumeroSolo(tel, valor, carga, pie))
         continue
@@ -776,6 +783,48 @@ async function atenderPies(tel: string, ids: number[], pies: string[]): Promise<
     }
   }
   return notas
+}
+
+/**
+ * El pie de una foto del tablero mandada sin ticket: el km que escribió manda
+ * sobre el leído, y vale también si la foto salió ilegible (entonces no hay
+ * `tablero`: no se guardó). Antes se le pedía otra vez lo que ya había escrito.
+ * Un número solo es el km. Devuelve qué decirle ("" si nada), o undefined si el
+ * pie no es de un tablero.
+ */
+async function atenderPieDeTablero(
+  tel: string, pie: string, valor: number | null, tablero: Captura | undefined,
+): Promise<string | undefined> {
+  // Sin tablero guardado, solo es de uno si el bot se quedó sin leer su km.
+  if (valor != null && !tablero && !await whatsappRepo.tomarPreguntaKm(tel, MINUTOS_PREGUNTA)) return undefined
+  const k = valor != null ? null : await interpretar(pie, null, { timeout: 8_000, maxRetries: 0 })
+  if (valor == null && k?.intencion !== 'correccion') return ''
+  const cambios: CorreccionCaptura = valor != null ? { kilometraje: valor } : k!.cambios
+  const km = cambios.kilometraje
+  if (km == null) return undefined
+  const raro = fueraDeRango(cambios)
+  if (raro) return raro
+  // Ya contestó la pregunta del km: que otro número solo no se tome por eso.
+  if (valor == null && !tablero) await whatsappRepo.tomarPreguntaKm(tel, MINUTOS_PREGUNTA)
+
+  // El tablero ya se juntó con un ticket de antes: se corrige esa carga.
+  const ticket = tablero?.lectura.junto_a != null ? await capturasRepo.findById(tablero.lectura.junto_a) : null
+  const leido = tablero ? lecturaEfectiva(tablero).kilometraje : null
+  const soloKm = Object.keys(cambios).every((c) => c === 'kilometraje' || c === 'nota')
+  const igual = leido != null && Math.round(leido) === Math.round(km)
+  if (ticket?.estado === 'pendiente') {
+    return igual && soloKm ? '' : corregirCarga(tel, await cargaAlrededor(tel, ticket), cambios, k?.ticket)
+  }
+  const lineas: string[] = []
+  if (!tablero) {
+    lineas.push(await aplicarKmSuelto(tel, km))
+  } else if (!igual) {
+    await capturasRepo.guardarCorreccion(tablero.id, { ...(tablero.correccion ?? {}), kilometraje: km })
+    await juntarTableros(tel)
+    lineas.push(`En el tablero leí ${nKm(leido!)}; dejé el que escribiste: km ${nKm(km)}.`)
+  }
+  if (!soloKm) lineas.push('Lo demás que escribiste en la foto mándamelo otra vez después de la foto del ticket.')
+  return lineas.join('\n')
 }
 
 /**
@@ -1297,7 +1346,7 @@ async function atenderTexto(tel: string, texto: string, editado = false): Promis
   const soloKm = cambios.kilometraje != null
     && Object.keys(cambios).every((c) => c === 'kilometraje' || c === 'nota')
   if (soloKm && !corrige && DICE_SIGUIENTE.test(texto)) {
-    await enviarTexto(tel, await aplicarKmSuelto(tel, cambios.kilometraje!))
+    await enviarTexto(tel, await aplicarKmSuelto(tel, cambios.kilometraje!, true))
     return
   }
   // Solo el km, y su última carga ya es vieja: es el de la siguiente.
