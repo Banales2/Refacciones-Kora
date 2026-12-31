@@ -886,6 +886,37 @@ export async function tags(): Promise<TagRow[]> {
   return r.recordset as TagRow[]
 }
 
+/** Cuántas veces le cobraron a un tag cada clase en cada caseta. */
+export interface ClaseDeTag {
+  tag: string
+  caseta: string
+  descripcion: string
+  clase: number
+  n: number
+  ultimo: string
+}
+
+/**
+ * Las clases que se le han cobrado a cada tag. Solo los cruces de la unidad que
+ * lo trae hoy: si pasó de un tráiler a una camioneta, lo del tráiler no dice qué
+ * le van a cobrar. No entran los ajustes (clase 0) ni las casetas que no mandan
+ * la clase real (`ignora_clase`).
+ */
+export async function clasesDeTags(): Promise<ClaseDeTag[]> {
+  const pool = await getPool()
+  const r = await pool.request().query(`
+    SELECT c.tag, c.caseta, MAX(c.descripcion) AS descripcion, c.clase, COUNT(*) AS n,
+           CONVERT(varchar(19), MAX(c.fecha_hora), 126) AS ultimo
+    FROM facturas_casetas_cruces c
+    JOIN tags_casetas t ON t.tag = c.tag
+    LEFT JOIN casetas_pase cp ON cp.caseta = c.caseta
+    WHERE c.clase > 0 AND c.descripcion NOT LIKE 'AJUSTE%'
+      AND ISNULL(cp.ignora_clase, 0) = 0
+      AND (t.vehiculo_id IS NULL OR c.vehiculo_id = t.vehiculo_id)
+    GROUP BY c.tag, c.caseta, c.clase`)
+  return r.recordset as ClaseDeTag[]
+}
+
 export async function findTag(id: number): Promise<TagRow | null> {
   const pool = await getPool()
   const r = await pool.request()

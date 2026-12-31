@@ -1420,8 +1420,53 @@ export async function guardarIgnoraClase(caseta: string, ignora: boolean): Promi
 
 // ── Los tags ─────────────────────────────────────────────────────────────────
 
+/** Una clase que se le ha cobrado a un tag. */
+export interface ClaseCobrada {
+  clase: number
+  /** Lo que es para el operador: "camión 5 ejes". La columna de la tarifa. */
+  nombre: string
+  cruces: number
+  ultimo_cruce: string
+  casetas: { caseta: string; descripcion: string; cruces: number }[]
+}
+
+/**
+ * Las clases de cada tag, de la más cobrada a la menos. En empate va primero la
+ * más alta: para calcular un viaje es mejor pasarse que quedarse corto.
+ */
+function clasesPorTag(filas: repo.ClaseDeTag[]): Map<string, ClaseCobrada[]> {
+  const porTag = new Map<string, Map<number, ClaseCobrada>>()
+  for (const f of filas) {
+    const clases = porTag.get(f.tag) ?? new Map<number, ClaseCobrada>()
+    porTag.set(f.tag, clases)
+    const c = clases.get(f.clase) ?? {
+      clase: f.clase, nombre: nombreGrupo(CATEGORIAS_DE_CLASE[f.clase] ?? []),
+      cruces: 0, ultimo_cruce: f.ultimo, casetas: [],
+    }
+    clases.set(f.clase, c)
+    c.cruces += f.n
+    if (f.ultimo > c.ultimo_cruce) c.ultimo_cruce = f.ultimo
+    c.casetas.push({ caseta: f.caseta, descripcion: f.descripcion, cruces: f.n })
+  }
+  return new Map([...porTag].map(([tag, clases]) => {
+    const cs = [...clases.values()].sort((a, b) => b.cruces - a.cruces || b.clase - a.clase)
+    for (const c of cs) c.casetas.sort((a, b) => b.cruces - a.cruces)
+    return [tag, cs]
+  }))
+}
+
+/**
+ * Los tags con las clases que les cobran. `clase_segura` con el mismo criterio
+ * que "la clase de siempre" de los hallazgos: suficientes cruces y mayoría.
+ */
 export async function tags() {
-  return repo.tags()
+  const [ts, filas] = await Promise.all([repo.tags(), repo.clasesDeTags()])
+  const clases = clasesPorTag(filas)
+  return ts.map((t) => {
+    const cs = clases.get(t.tag) ?? []
+    const total = cs.reduce((s, c) => s + c.cruces, 0)
+    return { ...t, clases: cs, clase_segura: total >= MIN_CRUCES_TAG && cs[0].cruces * 2 > total }
+  })
 }
 
 export async function crearTag(data: TagCreate): Promise<number> {

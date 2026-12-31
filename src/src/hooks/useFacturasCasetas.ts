@@ -171,6 +171,16 @@ export interface CasetaSinTarifa {
   total:       number
 }
 
+/** Una clase que PASE le ha cobrado a un tag, y en qué casetas. */
+export interface ClaseCobrada {
+  clase:        number
+  /** "camión 5 ejes" */
+  nombre:       string
+  cruces:       number
+  ultimo_cruce: string
+  casetas:      { caseta: string; descripcion: string; cruces: number }[]
+}
+
 export interface TagCaseta {
   id:            number
   tag:           string
@@ -181,6 +191,10 @@ export interface TagCaseta {
   cruces:        number
   total:         number
   ultimo_cruce:  string | null
+  /** De la más cobrada a la menos, solo con la unidad que lo trae hoy. */
+  clases:        ClaseCobrada[]
+  /** Hay suficientes cruces y la primera es la mayoría. */
+  clase_segura:  boolean
 }
 
 interface Lista<T> {

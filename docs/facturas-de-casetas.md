@@ -301,6 +301,13 @@ pasa a otra unidad, sus cruces viejos siguen siendo de la que lo traía. Al
 asignarle unidad a un tag, la API le pone esa unidad a sus cruces que no tenían
 ninguna, y solo a esos.
 
+**La clase que le cobran** sale en la pestaña Tags: la más frecuente, su
+equivalente en ejes y en cuántos de sus cruces. Sirve para calcular una caseta
+que la unidad nunca ha cruzado: se busca esa columna en su tarifa. Al pulsarla
+salen todas las clases con sus casetas. Cuentan solo los cruces de la unidad que
+trae hoy el tag, sin ajustes ni casetas con `ignora_clase`. Con menos de 10
+cruces, o si ninguna es la mayoría, sale "por confirmar".
+
 ## Endpoints
 
 | Ruta | Rol | Qué hace |
@@ -318,7 +325,7 @@ ninguna, y solo a esos.
 | `GET /tramos-casetas` | admin, editor, lector | Todos los tramos, con las casetas que los cobran |
 | `POST /casetas-tramos` | **admin** | Liga un tramo que ya existe a una caseta |
 | `PUT /casetas-pase/{caseta}` | **admin** | Marca que la caseta no manda la clase real |
-| `GET /tags-casetas` | admin, editor, lector | Los tags, los sin unidad primero |
+| `GET /tags-casetas` | admin, editor, lector | Los tags, los sin unidad primero, con las clases que les han cobrado |
 | `GET /tags-casetas/{tag}/historial?caseta=` | admin, editor, lector | Todo lo que el tag pagó en esa caseta, por factura y por importe, con lo que pagaron los demás |
 | `POST /tags-casetas` | admin, editor | Registra un tag antes de que cruce |
 | `PUT /tags-casetas/{id}` | admin, editor | Cambia la unidad del tag |

@@ -1361,10 +1361,84 @@ function NuevoTagModal({ abierto, onClose }: { abierto: boolean; onClose: () => 
   )
 }
 
+/** La clase que más le cobran al tag; al pulsarla, todas las que ha pagado. */
+function ClaseDeTag({ t, onVer }: { t: TagCaseta; onVer: () => void }) {
+  const [c] = t.clases
+  if (!c) return <Text size="sm" c="dimmed">—</Text>
+  const total = t.clases.reduce((s, x) => s + x.cruces, 0)
+  return (
+    <Stack gap={2} align="flex-start">
+      <Button size="compact-xs" variant="light" color={t.clase_segura ? 'blue' : 'yellow'} onClick={onVer}>
+        Clase {c.clase}
+      </Button>
+      <Text size="xs" c="dimmed">
+        {c.nombre} · {c.cruces} de {total}{t.clase_segura ? '' : ' · por confirmar'}
+      </Text>
+    </Stack>
+  )
+}
+
+function ClasesModal({ t, onClose }: { t: TagCaseta | null; onClose: () => void }) {
+  const clases = t?.clases ?? []
+  const total = clases.reduce((s, c) => s + c.cruces, 0)
+  return (
+    <Modal
+      opened={t !== null} onClose={onClose} size="lg"
+      title={<Text fw={700}>Clases cobradas · {t?.vehiculo ?? t?.tag}</Text>}
+    >
+      <Stack gap="sm">
+        {t && !t.clase_segura && (
+          <Alert color="yellow" variant="light" icon={<IconAlertTriangle size={16} />}>
+            Todavía no hay una clase clara: son pocos cruces o le cobran varias por igual.
+          </Alert>
+        )}
+        <Table.ScrollContainer minWidth={520}>
+          <Table withTableBorder>
+            <Table.Thead>
+              <Table.Tr>
+                <Table.Th>Clase</Table.Th>
+                <Table.Th style={{ textAlign: 'right' }}>Cruces</Table.Th>
+                <Table.Th>Casetas</Table.Th>
+                <Table.Th>Último</Table.Th>
+              </Table.Tr>
+            </Table.Thead>
+            <Table.Tbody>
+              {clases.map((c) => (
+                <Table.Tr key={c.clase}>
+                  <Table.Td>
+                    <Text size="sm" fw={600}>Clase {c.clase}</Text>
+                    <Text size="xs" c="dimmed">{c.nombre}</Text>
+                  </Table.Td>
+                  <Table.Td style={{ textAlign: 'right' }}>
+                    <Text size="sm">{c.cruces}</Text>
+                    <Text size="xs" c="dimmed">{Math.round((c.cruces / total) * 100)}%</Text>
+                  </Table.Td>
+                  <Table.Td>
+                    <Text size="xs">
+                      {c.casetas.map((k) => `${k.descripcion.replace(/^PEAJE /i, '')} (${k.cruces})`).join(', ')}
+                    </Text>
+                  </Table.Td>
+                  <Table.Td c="dimmed"><Text size="xs">{fechaHora(c.ultimo_cruce)}</Text></Table.Td>
+                </Table.Tr>
+              ))}
+            </Table.Tbody>
+          </Table>
+        </Table.ScrollContainer>
+        <Text size="xs" c="dimmed">
+          Para una caseta nueva, busca en su tarifa la columna de esos ejes. Solo cuentan los
+          cruces con la unidad que trae hoy el tag, y no entran los ajustes ni las casetas que no
+          mandan la clase real (EASYTRIP, San Blas).
+        </Text>
+      </Stack>
+    </Modal>
+  )
+}
+
 function TagsPanel() {
   const { puedeEditar } = usePermisos()
   const { data, isLoading, isError } = useTagsCasetas()
   const [nuevo, setNuevo] = useState(false)
+  const [viendo, setViendo] = useState<TagCaseta | null>(null)
   const [exportando, setExportando] = useState(false)
   const [errorPdf, setErrorPdf] = useState<string | null>(null)
   const tags = data?.data ?? []
@@ -1422,12 +1496,13 @@ function TagsPanel() {
       ) : !tags.length ? (
         <Center py="xl"><Text c="dimmed">Los tags aparecen al importar la primera factura.</Text></Center>
       ) : (
-        <Table.ScrollContainer minWidth={720}>
+        <Table.ScrollContainer minWidth={880}>
           <Table withTableBorder striped>
             <Table.Thead>
               <Table.Tr>
                 <Table.Th>Tag</Table.Th>
                 <Table.Th w={320}>Unidad</Table.Th>
+                <Table.Th>Clase que le cobran</Table.Th>
                 <Table.Th style={{ textAlign: 'center' }}>Cruces</Table.Th>
                 <Table.Th style={{ textAlign: 'right' }}>Total</Table.Th>
                 <Table.Th>Último cruce</Table.Th>
@@ -1438,6 +1513,7 @@ function TagsPanel() {
                 <Table.Tr key={t.id}>
                   <Table.Td><Text size="sm" ff="monospace">{t.tag}</Text></Table.Td>
                   <Table.Td><UnidadDeTag t={t} /></Table.Td>
+                  <Table.Td><ClaseDeTag t={t} onVer={() => setViendo(t)} /></Table.Td>
                   <Table.Td style={{ textAlign: 'center' }}>{t.cruces}</Table.Td>
                   <Table.Td style={{ textAlign: 'right' }}>{formatMXN(t.total)}</Table.Td>
                   <Table.Td c="dimmed">{t.ultimo_cruce ? fechaHora(t.ultimo_cruce) : '—'}</Table.Td>
@@ -1448,6 +1524,7 @@ function TagsPanel() {
         </Table.ScrollContainer>
       )}
 
+      <ClasesModal t={viendo} onClose={() => setViendo(null)} />
       <NuevoTagModal abierto={nuevo} onClose={() => setNuevo(false)} />
     </Stack>
   )
