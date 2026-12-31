@@ -22,7 +22,8 @@ import {
   lecturaEfectiva, urlFotoCaptura, DIAS_ALERTA_SIN_VALE, esRepetida,
   type Captura, type CorreccionCaptura,
 } from '../hooks/useCapturas'
-import { useValesGasolina } from '../hooks/useValesGasolina'
+import { useValesGasolina, type ValeGasolina } from '../hooks/useValesGasolina'
+import ValeCancelado from './ValeCancelado'
 import { useVehiculo, useVehiculos } from '../hooks/useVehiculos'
 import { opcionVehiculo, renderOpcionVehiculo, sinFiltroLocal, vehiculoLabelCorto } from './OpcionVehiculo'
 import { usePermisos } from '../hooks/usePermisos'
@@ -269,8 +270,11 @@ function RevisarModal({ capturas, onActualizar, onClose }: {
   onClose: () => void
 }) {
   const valeId = capturas[0].vale_id!
-  const valesQuery = useValesGasolina()
-  const vale = valesQuery.data?.data.find((v) => v.id === valeId)
+  const valesQuery = useValesGasolina(true)
+  const suVale = valesQuery.data?.data.find((v) => v.id === valeId)
+  // Pudieron cancelarlo después de que la foto se ligó.
+  const cancelado = suVale?.estado === 'archivado' ? suVale : undefined
+  const vale = cancelado ? undefined : suVale
   // La unidad: la que se elija aquí; si no, la que la oficina corrigió mientras
   // esperaba el vale; si no, la del vale. Si no es la del vale, el formulario
   // también se la corrige al vale al guardar.
@@ -357,10 +361,12 @@ function RevisarModal({ capturas, onActualizar, onClose }: {
         {vehQuery.isError && (
           <Alert color="red" p="xs">No se pudo cargar la unidad: {(vehQuery.error as Error).message}</Alert>
         )}
-        {!vale || (!vehiculo && vehQuery.isLoading) ? (
+        {cancelado ? (
+          <ValeCancelado vale={cancelado} />
+        ) : !vale || (!vehiculo && vehQuery.isLoading) ? (
           valesQuery.isLoading || vehQuery.isLoading
             ? <Center py="md"><Loader size="sm" /></Center>
-            : <Alert color="red">El vale ya no está disponible (se usó o se archivó). Descarta la captura.</Alert>
+            : <Alert color="red">El vale ya no está disponible. Descarta la captura.</Alert>
         ) : vehiculo ? (
           <Box pos="relative">
           <LoadingOverlay visible={cambiandoUnidad && !vehQuery.isError} />
@@ -431,6 +437,24 @@ function agruparEsperando(capturas: Captura[]): Captura[][] {
     meter(k ?? `sola|${c.id}`, c)
   }
   return [...grupos.values()].map((g) => g.sort((a, b) => a.id - b.id))
+}
+
+/**
+ * El vale cancelado que esta carga está esperando, para regresarlo desde su
+ * tarjeta. Solo si hay uno y ninguno vigente puede ser el suyo; las letras son
+ * las de la foto o las que tocan por el lugar (`vale_probable`).
+ */
+function canceladoDe(grupo: Captura[], vales: ValeGasolina[]): ValeGasolina | undefined {
+  const folio = grupo.find((c) => c.vale_numero && letras(c.vale_numero))?.vale_numero
+    ?? grupo.find((c) => c.vale_probable)?.vale_probable
+    ?? grupo.find((c) => c.vale_numero)?.vale_numero
+  const n = folio ? numeroDeVale(folio) : ''
+  if (!folio || !n) return undefined
+  const mismos = vales.filter((v) => numeroDeVale(v.folio) === n
+    && (!letras(folio) || letras(v.folio) === letras(folio)))
+  if (mismos.some((v) => v.estado === 'creado' || v.estado === 'perdido')) return undefined
+  const cancelados = mismos.filter((v) => v.estado === 'archivado')
+  return cancelados.length === 1 ? cancelados[0] : undefined
 }
 
 /** El título de una tarjeta de "Esperando vale". */
@@ -655,8 +679,10 @@ function CorregirCargaModal({ grupo, puedeAprobar, onClose }: {
 
 // ── Una carga que espera vale, en corto ─────────────────────────────────────
 
-function TarjetaEsperando({ grupo, puedeAprobar, nombreChofer, onAbrir }: {
+function TarjetaEsperando({ grupo, puedeAprobar, cancelado, nombreChofer, onAbrir }: {
   grupo: Captura[]; puedeAprobar: boolean
+  /** Su vale existe pero está cancelado: por eso no se liga. */
+  cancelado?: ValeGasolina
   nombreChofer: (id: number | null | undefined) => string
   onAbrir: () => void
 }) {
@@ -706,6 +732,14 @@ function TarjetaEsperando({ grupo, puedeAprobar, nombreChofer, onAbrir }: {
           </ActionIcon>
         </Tooltip>
       </Group>
+      {cancelado && (
+        <Box mt="xs">
+          <ValeCancelado
+            key={cancelado.id} vale={cancelado}
+            despues="Si es el de esta carga, sus fotos se ligan solas y pasa a las listas para revisar."
+          />
+        </Box>
+      )}
     </Card>
   )
 }
@@ -717,6 +751,7 @@ export default function CapturasPendientes() {
   const puedeAprobar = ROLES_APRUEBAN.includes(rol ?? '')
   const { data, isLoading, error } = useCapturas()
   const nombreChofer = useNombreChofer()
+  const vales = useValesGasolina(true).data?.data ?? []
   const [revisando, setRevisando] = useState<Captura[] | null>(null)
   // Por la primera foto de la carga, no la carga misma: así el modal ve las
   // fotos al día (una descartada desaparece) mientras está abierto.
@@ -809,6 +844,7 @@ export default function CapturasPendientes() {
               {esperando.map((grupo) => (
                 <TarjetaEsperando
                   key={grupo[0].id} grupo={grupo} puedeAprobar={puedeAprobar}
+                  cancelado={canceladoDe(grupo, vales)}
                   nombreChofer={nombreChofer} onAbrir={() => setAbierta(grupo[0].id)}
                 />
               ))}

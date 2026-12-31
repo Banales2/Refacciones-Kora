@@ -29,6 +29,7 @@ import { useValesGasolina } from '../hooks/useValesGasolina'
 import SelectCatalogo from './SelectCatalogo'
 import { opcionVehiculo, renderOpcionVehiculo, sinFiltroLocal, vehiculoLabelCorto } from './OpcionVehiculo'
 import { opcionVale, renderOpcionVale, filtrarVales } from './OpcionVale'
+import ValeCancelado from './ValeCancelado'
 import {
   RecargaEmergenciaForm, RecargaForm, RecargasTabla, ResumenGrupo, recargaAFormulario,
   emergenciaAFormulario,
@@ -89,10 +90,11 @@ function NuevaRecarga({
   const vehQuery = useVehiculo(elegido?.id)
   const vehiculo = vehQuery.data?.data
 
-  // Vales que todavía se pueden gastar. Los archivados ya no llegan, y los
+  // Vales que todavía se pueden gastar, y aparte los cancelados: se ofrecen al
+  // final y al elegir uno se le puede quitar la cancelación aquí mismo. Los
   // usados se descartan también por las recargas a la vista: la consulta de
   // vales puede venir de antes de la última recarga.
-  const valesQuery = useValesGasolina()
+  const valesQuery = useValesGasolina(true)
   const [valeId, setValeId] = useState<string | null>(null)
   const valesLibres = useMemo(
     () => (valesQuery.data?.data ?? [])
@@ -100,7 +102,12 @@ function NuevaRecarga({
     [valesQuery.data, valesUsados],
   )
   const vale = valesLibres.find((v) => String(v.id) === valeId)
-  const opcionesVale = valesLibres.map(opcionVale)
+  const valesCancelados = useMemo(
+    () => (valesQuery.data?.data ?? []).filter((v) => v.estado === 'archivado'),
+    [valesQuery.data],
+  )
+  const cancelado = valesCancelados.find((v) => String(v.id) === valeId)
+  const opcionesVale = [...valesLibres, ...valesCancelados].map(opcionVale)
 
   // ── Leer la foto ──
   //
@@ -121,6 +128,12 @@ function NuevaRecarga({
     if (iguales.length === 1) {
       elegirVale(String(iguales[0].id))
       setAvisoFoto({ texto: `Vale ${iguales[0].folio} encontrado por su número.`, color: 'blue' })
+      return
+    }
+    const cancelados = valesConNumero(valesCancelados, l.vale_folio, l.vehiculo_id)
+    if (iguales.length === 0 && cancelados.length === 1) {
+      elegirVale(String(cancelados[0].id))
+      setAvisoFoto({ texto: `El vale ${cancelados[0].folio} de la foto está cancelado: quítale la cancelación abajo para usarlo.`, color: 'yellow' })
     } else {
       setAvisoFoto({
         texto: iguales.length > 1
@@ -143,7 +156,7 @@ function NuevaRecarga({
 
   function elegirVale(id: string | null) {
     setValeId(id)
-    const v = valesLibres.find((x) => String(x.id) === id)
+    const v = [...valesLibres, ...valesCancelados].find((x) => String(x.id) === id)
     if (v) {
       setElegido({ id: v.vehiculo_id, label: vehiculoLabelCorto(v) })
       setBusqueda(vehiculoLabelCorto(v))
@@ -202,6 +215,7 @@ function NuevaRecarga({
             value={valeId}
             onChange={elegirVale}
           />
+          {cancelado && <ValeCancelado key={cancelado.id} vale={cancelado} />}
           {!valesQuery.isLoading && !valesQuery.isError && opcionesVale.length === 0 && (
             <Text size="xs" c="dimmed">
               No hay vales libres. Registra uno en la pestaña Vales.
@@ -237,7 +251,7 @@ function NuevaRecarga({
         <Alert color="red" title="No se pudo cargar el vehículo">
           {(vehQuery.error as Error).message}
         </Alert>
-      ) : elegido && !vehiculo ? (
+      ) : elegido && !vehiculo && !cancelado ? (
         <Center py="md"><Loader size="sm" /></Center>
       ) : elegido && vehiculo && !conVale ? (
         <RecargaEmergenciaForm

@@ -32,11 +32,13 @@ interface Archivo {
 /** Que los renglones sumen lo impreso, al centavo. La API lo vuelve a revisar. */
 function descuadre(f: FacturaGasolinaXml): string | null {
   const c = (n: number) => Math.round(n * 100) / 100
+  // En centavos enteros: en pesos, un centavo justo a veces da 0.0100000001.
+  const difiere = (a: number, b: number) => Math.round(Math.abs(a - b) * 100) > 1
   const imp = c(f.renglones.reduce((s, r) => s + r.importe, 0))
   const iva = c(f.renglones.reduce((s, r) => s + r.iva, 0))
-  if (Math.abs(imp - f.subtotal) > 0.01) return `Los renglones suman ${formatMXN(imp)} y el subtotal dice ${formatMXN(f.subtotal)}.`
-  if (Math.abs(iva - f.iva) > 0.01) return `El IVA de los renglones suma ${formatMXN(iva)} y la factura dice ${formatMXN(f.iva)}.`
-  if (Math.abs(c(f.subtotal + f.iva) - f.total) > 0.01) return 'Subtotal más IVA no da el total.'
+  if (difiere(imp, f.subtotal)) return `Los renglones suman ${formatMXN(imp)} y el subtotal dice ${formatMXN(f.subtotal)}.`
+  if (difiere(iva, f.iva)) return `El IVA de los renglones suma ${formatMXN(iva)} y la factura dice ${formatMXN(f.iva)}.`
+  if (difiere(c(f.subtotal + f.iva), f.total)) return 'Subtotal más IVA no da el total.'
   return null
 }
 

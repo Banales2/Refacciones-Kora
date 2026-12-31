@@ -7,7 +7,7 @@ import {
 import { AppError, ConflictError, NotFoundError, ValidationError } from '../shared/errors'
 import { aCentavos } from '../shared/totales'
 import { RFC_EMPRESA } from '../shared/empresa'
-import { despachoCasiIgual, normalizarDespacho } from '../shared/despacho'
+import { despachoCasiIgual, despachoContradice, normalizarDespacho } from '../shared/despacho'
 
 // Conciliar la factura de la gasolinera: casar cada renglón del papel con el
 // ticket de recarga que le corresponde (un tráiler trae uno por tanque, y cada
@@ -27,9 +27,13 @@ export async function getAll(p: repo.FacturaGasolinaQuery) {
 export async function crear(
   data: FacturaGasolinaCreate, capturadoPor: string,
 ): Promise<number> {
-  const existente = await repo.findByFolio(data.gasolinera_id, data.folio)
+  const [existente] = await repo.findByFolioEquivalente(data.gasolinera_id, data.folio)
   if (existente) {
-    throw new ConflictError(`Esa gasolinera ya tiene una factura con el folio ${data.folio}.`)
+    throw new ConflictError(
+      `Esa gasolinera ya tiene la factura ${existente.folio} del ${existente.fecha}` +
+      (existente.importada ? ', importada del XML. ' : '. ') +
+      'Si la tuya es otra, escribe el folio con su serie.',
+    )
   }
   return repo.crear(data, capturadoPor)
 }
@@ -45,8 +49,12 @@ export const FACTURA_DUPLICADA = 'FACTURA_DUPLICADA'
 /** El permiso de la estación no es de ninguna gasolinera y no se dijo de cuál. */
 export const GASOLINERA_DESCONOCIDA = 'GASOLINERA_DESCONOCIDA'
 
-/** Un centavo: lo que se tolera al comparar sumas contra lo impreso. */
-const TOLERANCIA = 0.01
+/**
+ * Lo que se tolera al comparar sumas contra lo impreso: un centavo. Se compara
+ * en centavos enteros: en pesos, 1000.57 - 1000.56 da 0.0100000000001 y una
+ * factura con justo un centavo de redondeo se rechazaba a veces.
+ */
+const TOLERANCIA_CENTAVOS = 1
 
 /**
  * Guarda la factura leída de su XML.
@@ -106,13 +114,15 @@ export async function importar(
   // quedar con o sin la serie: se buscan las dos para no meterla dos veces.
   const folio = data.serie ? `${data.serie}-${data.folio}` : data.folio
   if (folio.length > 30) throw new ValidationError(`El folio ${folio} pasa de 30 caracteres.`)
-  for (const candidato of new Set([folio, data.folio, `${data.serie ?? ''}${data.folio}`])) {
-    if (await repo.findByFolio(g.id, candidato)) {
-      throw new ConflictError(
-        `${g.nombre} ya tiene una factura con el folio ${candidato}, capturada a mano. ` +
-        'No hace falta importarla.',
-      )
-    }
+  // Otra importada solo choca con el folio idéntico: su UUID ya dijo que es
+  // otra factura, y "44703" y "G-44703" pueden ser dos series.
+  const choque = (await repo.findByFolioEquivalente(g.id, folio))
+    .find((f) => !f.importada || f.folio.toUpperCase() === folio.toUpperCase())
+  if (choque) {
+    throw new ConflictError(
+      `${g.nombre} ya tiene una factura con el folio ${choque.folio}` +
+      (choque.importada ? '.' : ', capturada a mano. No hace falta importarla.'),
+    )
   }
 
   const suma = (k: 'importe' | 'iva') => aCentavos(data.renglones.reduce((s, r) => s + r[k], 0))
@@ -122,7 +132,7 @@ export async function importar(
     ['total', aCentavos(data.subtotal + data.iva), data.total],
   ]
   for (const [nombre, sumado, impreso] of comparaciones) {
-    if (Math.abs(sumado - impreso) > TOLERANCIA) {
+    if (Math.round(Math.abs(sumado - impreso) * 100) > TOLERANCIA_CENTAVOS) {
       throw new ValidationError(
         `Los renglones dan ${sumado.toFixed(2)} de ${nombre} y la factura dice ` +
         `${impreso.toFixed(2)}. No se importó nada.`,
@@ -360,7 +370,13 @@ export interface RenglonSugerido extends RenglonFactura {
  * quedaron registrados hasta la fecha de la factura, que es el que cae en el
  * periodo que cobra. Los de los días de gracia (`DIAS_DE_GRACIA`) solo ganan si
  * no hay otro: son la carga del sábado registrada el lunes, pero también podrían
- * ser una carga de después. Se puede cambiar a mano.
+ * ser una carga de después. Se puede cambiar a mano. Antes que la fecha va el
+ * dinero: con los mismos litros, el que además cuesta lo mismo.
+ *
+ * Un ticket cuyo despacho CONTRADICE al del renglón nunca se propone, aunque
+ * los litros sean iguales (`despachoContradice`): las cargas de monto fijo
+ * repiten litros, y proponerlo escondía la carga que nadie capturó. La pantalla
+ * lo enseña aparte, para elegirlo a mano si de verdad es.
  *
  * `elegidos` (renglón → ticket) es lo que la pantalla lleva elegido sin guardar,
  * para "buscar coincidencias otra vez" con el cuadre a medias: esos renglones
@@ -459,22 +475,29 @@ function proponer(
 
   // Luego dos pasadas y no una: un renglón que casa por importe no debe
   // llevarse el ticket que otro renglón tenía por litros exactos.
-  for (const r of sugeridos) {
-    if (actual(r) !== null || r.sugerido_ticket_id !== null) continue
-    if (actual(r) !== null) continue
-    const match = elegir(tickets.filter(
-      (c) => !tomados.has(c.id) && mismaCantidad(c.litros, r.cantidad),
-    ))
-    if (match) {
-      r.sugerido_ticket_id = match.id
-      r.sugerido_por = 'cantidad'
-      tomados.add(match.id)
+  // La de litros va primero con los que también coinciden en dinero: si no, un
+  // renglón de $1,000 se llevaba el ticket de $950 más reciente.
+  const porLitros = (tambien: (r: RenglonSugerido, c: TicketCandidato) => boolean) => {
+    for (const r of sugeridos) {
+      if (actual(r) !== null || r.sugerido_ticket_id !== null) continue
+      const match = elegir(tickets.filter(
+        (c) => !tomados.has(c.id) && mismaCantidad(c.litros, r.cantidad)
+          && !despachoContradice(r.despacho, c.despacho) && tambien(r, c),
+      ))
+      if (match) {
+        r.sugerido_ticket_id = match.id
+        r.sugerido_por = 'cantidad'
+        tomados.add(match.id)
+      }
     }
   }
+  porLitros((r, c) => !r.iva_estimado && mismoImporte(c.costo, r.importe_con_iva))
+  porLitros(() => true)
   for (const r of sugeridos) {
     if (actual(r) !== null || r.sugerido_ticket_id !== null || r.iva_estimado) continue
     const match = elegir(tickets.filter(
       (c) => !tomados.has(c.id)
+        && !despachoContradice(r.despacho, c.despacho)
         && mismoImporte(c.costo, r.importe_con_iva)
         && Math.abs(c.litros - r.cantidad) <= LITROS_TOLERANCIA_POR_IMPORTE,
     ))

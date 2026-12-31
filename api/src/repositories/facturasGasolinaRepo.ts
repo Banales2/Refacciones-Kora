@@ -3,6 +3,8 @@ import { getPool } from '../shared/db'
 import { SQL_KM } from '../shared/km'
 import type { ProductoRecarga } from '../shared/combustible'
 import { estadoDelVale, type EstadoVale } from '../shared/vales'
+import { corrigeDespacho } from '../shared/despacho'
+import { mismoFolio, numeroFinal } from '../shared/folioFactura'
 
 // Las facturas de la gasolinera y a qué recarga corresponde cada renglón.
 //
@@ -296,15 +298,24 @@ export async function findById(id: number): Promise<FacturaGasolina | null> {
   return (r.recordset[0] as FacturaGasolina) ?? null
 }
 
-export async function findByFolio(
+/**
+ * Una factura de la gasolinera cuyo folio es el mismo escrito de otra forma:
+ * "G-44703", "G44703" y "44703". `importada`: vino del XML.
+ */
+export async function findByFolioEquivalente(
   gasolineraId: number, folio: string,
-): Promise<{ id: number } | null> {
+): Promise<{ id: number; folio: string; fecha: string; importada: boolean }[]> {
   const pool = await getPool()
   const r = await pool.request()
     .input('gid',   sql.Int,          gasolineraId)
-    .input('folio', sql.NVarChar(30), folio)
-    .query('SELECT id FROM facturas_gasolina WHERE gasolinera_id = @gid AND folio = @folio')
-  return r.recordset[0] ?? null
+    .input('folio', sql.NVarChar(60), folio)
+    .input('num',   sql.NVarChar(60), numeroFinal(folio))
+    .query(`
+      SELECT id, folio, CONVERT(char(10), fecha, 23) AS fecha,
+             CAST(CASE WHEN uuid IS NULL THEN 0 ELSE 1 END AS BIT) AS importada
+      FROM facturas_gasolina
+      WHERE gasolinera_id = @gid AND (folio = @folio OR (@num <> '' AND folio LIKE '%' + @num))`)
+  return r.recordset.filter((x) => mismoFolio(x.folio, folio))
 }
 
 export interface RenglonNuevo {
@@ -745,19 +756,6 @@ export async function guardarYSellar(
       }
     }
 
-    // LA FACTURA MANDA en el número de despacho. El del ticket se capturó a
-    // mano o se leyó de una foto, y un 6 que parece 8 es justo el error que se
-    // cuela; el de la factura viene del XML. Ya casados, el ticket se queda con
-    // el de su renglón, para que la próxima conciliación no tropiece con él.
-    await tx.request()
-      .input('id', sql.Int, facturaId)
-      .query(`
-        UPDATE t SET despacho = fr.despacho
-        FROM recargas_combustible_tickets t
-        JOIN facturas_gasolina_renglones fr ON fr.ticket_id = t.id
-        WHERE fr.factura_id = @id AND fr.despacho IS NOT NULL
-          AND (t.despacho IS NULL OR t.despacho <> fr.despacho)`)
-
     const pendientes = await tx.request()
       .input('id', sql.Int, facturaId)
       .query(`
@@ -766,6 +764,26 @@ export async function guardarYSellar(
     if (pendientes.recordset[0].n > 0 && !sello.confirmarSinCasar) {
       await tx.commit()
       return { estado: 'sin_casar' }
+    }
+
+    // LA FACTURA MANDA en el número de despacho cuando al ticket le falta o
+    // trae un dígito mal: el suyo se tecleó o se leyó de una foto, y el de la
+    // factura viene del XML. Uno del todo distinto no se toca (ver
+    // `corrigeDespacho`). Solo al sellar: con la factura abierta, lo casado
+    // todavía puede cambiar.
+    const despachos = await tx.request()
+      .input('id', sql.Int, facturaId)
+      .query(`
+        SELECT t.id, t.despacho AS ticket, fr.despacho AS renglon
+        FROM recargas_combustible_tickets t
+        JOIN facturas_gasolina_renglones fr ON fr.ticket_id = t.id
+        WHERE fr.factura_id = @id AND fr.despacho IS NOT NULL`)
+    for (const d of despachos.recordset) {
+      if (!corrigeDespacho(d.renglon, d.ticket)) continue
+      await tx.request()
+        .input('tid',      sql.Int, d.id)
+        .input('despacho', sql.NVarChar(30), d.renglon)
+        .query('UPDATE recargas_combustible_tickets SET despacho = @despacho WHERE id = @tid')
     }
 
     await tx.request()

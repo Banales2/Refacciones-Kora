@@ -92,8 +92,8 @@ export function useCuentasVale(enabled = true) {
 }
 
 // Sin los archivados por omisión: un vale que se dio por perdido ya no es
-// trabajo de nadie. El selector de la recarga usa esta misma consulta, así que
-// de paso deja de ofrecer lo que la API rechazaría.
+// trabajo de nadie. Donde se elige el vale de una recarga sí se piden: salen al
+// final, marcados, y ahí mismo se les quita la cancelación (`ValeCancelado`).
 export function useValesGasolina(incluirArchivados = false) {
   return useQuery({
     queryKey: ['vales-gasolina', incluirArchivados ? 'con-archivados' : 'vigentes'],
@@ -117,7 +117,13 @@ export function useArchivarVale() {
     }) => accion === 'archivar'
       ? api.post<void>(`/vales-gasolina/${id}/archivar`, motivo ? { motivo } : {})
       : api.accion<void>(`/vales-gasolina/${id}/restaurar`),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['vales-gasolina'] }),
+    // También si falla: casi siempre es que alguien más ya lo canceló o lo
+    // regresó, y la lista que se está viendo es vieja. Las capturas, porque al
+    // regresar un vale se ligan solas las fotos que lo esperaban.
+    onSettled: () => Promise.all([
+      qc.invalidateQueries({ queryKey: ['vales-gasolina'] }),
+      qc.invalidateQueries({ queryKey: ['capturas'] }),
+    ]),
   })
 }
 

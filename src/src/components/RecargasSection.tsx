@@ -27,6 +27,7 @@ import { useConductores } from '../hooks/useConductores'
 import { useValesGasolina } from '../hooks/useValesGasolina'
 import type { ValeGasolina } from '../hooks/useValesGasolina'
 import { opcionVale, renderOpcionVale, filtrarVales } from './OpcionVale'
+import ValeCancelado from './ValeCancelado'
 import { KM_MAX, validarKm } from '../lib/validaciones'
 import { FechaInput } from './FechaInput'
 import SelectCatalogo from './SelectCatalogo'
@@ -164,7 +165,7 @@ export function RecargaForm({
   // registrada", que con internet malo era mentira.
   const gasQuery   = useGasolineras()
   const conQuery   = useConductores()
-  const valesQuery = useValesGasolina()
+  const valesQuery = useValesGasolina(true)
   const gasData   = gasQuery.data
   const conData   = conQuery.data
   const valesData = valesQuery.data
@@ -180,10 +181,13 @@ export function RecargaForm({
   // Solo los vales emitidos para este vehículo y que sigan libres: la API
   // rechaza los de otra unidad y los ya usados, así que no tiene caso
   // ofrecerlos. Al editar se conserva el vale de la propia recarga.
-  const valesLibres = (valesData?.data ?? [])
+  const valesDeLaUnidad = (valesData?.data ?? [])
     .filter((v) => v.vehiculo_id === vehiculoId)
     .filter((v) => !valesUsados.has(v.id) || String(v.id) === initial?.vale_id)
-  const vales = valesLibres.map(opcionVale)
+  const valesLibres = valesDeLaUnidad.filter((v) => v.estado !== 'archivado')
+  // Los cancelados al final: al elegir uno se ofrece quitarle la cancelación.
+  const valesCancelados = valesDeLaUnidad.filter((v) => v.estado === 'archivado')
+  const vales = [...valesLibres, ...valesCancelados].map(opcionVale)
 
   const preguntaProducto = familiaCombustible(combustibleVehiculo) === 'gasolina'
 
@@ -218,6 +222,8 @@ export function RecargaForm({
     },
   })
 
+  const cancelado = vale ? undefined : valesCancelados.find((v) => String(v.id) === form.values.vale_id)
+
   const tickets = form.values.tickets
   const litros = tickets.reduce((s, t) => s + (Number(t.litros) || 0), 0)
   const costo  = tickets.reduce((s, t) => s + (Number(t.costo) || 0), 0)
@@ -244,7 +250,7 @@ export function RecargaForm({
   // después si el papel lo cargó otro.
   function elegirVale(id: string | null) {
     form.setFieldValue('vale_id', id ?? '')
-    const elegido = valesLibres.find((v) => String(v.id) === id)
+    const elegido = valesDeLaUnidad.find((v) => String(v.id) === id)
     if (elegido) form.setFieldValue('conductor_id', String(elegido.conductor_id))
   }
 
@@ -324,10 +330,14 @@ export function RecargaForm({
     // vacío.
     if (!vale && !ahora.vale_id && l.vale_folio) {
       const iguales = valesConNumero(valesLibres, l.vale_folio)
+      const cancelados = valesConNumero(valesCancelados, l.vale_folio)
       if (iguales.length === 1) {
         elegirVale(String(iguales[0].id))
       } else if (iguales.length > 1) {
         avisos.push(`Hay varios vales libres con el número ${l.vale_folio}: elígelo a mano.`)
+      } else if (cancelados.length === 1) {
+        elegirVale(String(cancelados[0].id))
+        avisos.push(`El vale ${cancelados[0].folio} está cancelado: quítale la cancelación arriba para usarlo.`)
       } else {
         // ¿Es de otra unidad? Entonces la recarga va en la ficha de esa.
         const deOtra = valesConNumero(
@@ -372,7 +382,7 @@ export function RecargaForm({
   }, [lecturasIniciales])
 
   function handleSubmit(v: RecargaFormValues) {
-    if (kmFueraDeOrden) return
+    if (kmFueraDeOrden || cancelado) return
     const esAlta = initial === undefined
     if (esAlta && avanzaOdometro(Number(v.kilometraje), kmVehiculo)) {
       setPorConfirmar(v)
@@ -400,6 +410,7 @@ export function RecargaForm({
               {...form.getInputProps('vale_id')}
               onChange={elegirVale}
             />
+            {cancelado && <ValeCancelado key={cancelado.id} vale={cancelado} />}
             {!valesQuery.isLoading && !valesQuery.isError && vales.length === 0 && (
               <Text size="xs" c="dimmed">
                 No hay vales libres de este vehículo. Registra uno en Vales de gasolina.
@@ -545,7 +556,7 @@ export function RecargaForm({
         {error && <Alert color="red" title="Error">{error}</Alert>}
         <Group justify="flex-end" mt="xs">
           <Button variant="default" onClick={onCancel} disabled={isPending}>Cancelar</Button>
-          <Button type="submit" loading={isPending} disabled={!!kmFueraDeOrden}>Guardar</Button>
+          <Button type="submit" loading={isPending} disabled={!!kmFueraDeOrden || !!cancelado}>Guardar</Button>
         </Group>
       </Stack>
     </form>

@@ -82,6 +82,17 @@ La propuesta va en dos pasadas:
    cercano": casaría cosas equivocadas con toda confianza. La pantalla la marca
    como *Propuesto por importe con IVA* y dice qué litros trae cada lado.
 
+Con los mismos litros gana primero el ticket que además cuesta lo mismo.
+
+**Un despacho que contradice nunca se propone.** Antes de esas dos pasadas se
+busca por número de despacho (con litros o importe que cuadren). Y si el renglón
+y el ticket traen despachos que difieren en más de un dígito, el ticket no se
+propone aunque los litros sean iguales: las cargas de monto fijo repiten litros,
+y proponerlo escondía la carga que nadie capturó. La pantalla lo dice en el
+renglón y deja elegirlo con *Sí es esta*. Al sellar, el ticket toma el despacho
+de la factura solo si le faltaba o difería en un dígito; uno del todo distinto se
+respeta. *Buscar por vale* no mira el despacho: ahí son facturas posibles.
+
 Lo que no case de ninguna de las dos formas se queda sin proponer y lo resuelve
 una persona — preferible a inventar un emparejamiento que nadie va a revisar.
 
@@ -251,7 +262,8 @@ abierta; la sellada se reabre primero). Hay tres casos:
   desplegable de una acción a mano.
 
 La gasolinera es la de la factura y no se pregunta. Litros, costo y producto
-arrancan con los del renglón y se corrigen con el ticket en la mano. El
+arrancan con los del renglón y se corrigen con el ticket en la mano. Si el vale
+está cancelado sale al final de la lista, y ahí mismo se le quita la cancelación. El
 kilometraje es **opcional**: el ticket no siempre lo trae, y sin él la recarga no
 avanza el odómetro ni cuenta para el rendimiento. Valen las reglas de siempre (el
 vale es de esa unidad, no se usó, no está cancelado, el folio no se repite) y las
@@ -340,6 +352,10 @@ Lo importado se concilia igual que lo capturado a mano.
 
 Para la que no trae XML. El subtotal no se teclea: sale de los renglones. El IVA
 sí, el que imprime el papel —no se puede calcular, por lo del IEPS—.
+
+No deja repetir una factura con el folio escrito de otra forma: `G-44703`,
+`G44703` y `44703` son la misma (`shared/folioFactura.ts`). Dos series distintas
+con el mismo número sí son dos facturas.
 
 El botón **Agregar recarga** pone una fila en la tabla y ahí se llena, campo por
 campo: producto, cantidad e importe, cada uno con su nombre. El producto hereda

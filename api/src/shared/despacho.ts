@@ -29,3 +29,26 @@ export function despachoCasiIgual(a: string | null, b: string | null): boolean {
   for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) diferentes++
   return diferentes === 1
 }
+
+/**
+ * El renglón y el ticket traen despachos que no pueden ser el mismo: los dos
+ * tienen número y difieren en más de un dígito. Con las cargas de monto fijo
+ * los litros se repiten, y esto es lo único que dice que son dos cargas.
+ * Espejo en `src/src/lib/despacho.ts`.
+ */
+export function despachoContradice(a: string | null | undefined, b: string | null | undefined): boolean {
+  const x = normalizarDespacho(a), y = normalizarDespacho(b)
+  return x !== null && y !== null && x !== y && !despachoCasiIgual(x, y)
+}
+
+/**
+ * ¿Se le pone al ticket el despacho de su renglón al sellar? Si le falta o es
+ * el mismo con un dígito mal. Uno del todo distinto se respeta: pisarlo
+ * borraría la única pista de que se casó la carga equivocada, y dejaría
+ * registrar la verdadera como "despacho repetido".
+ */
+export function corrigeDespacho(renglon: string | null, ticket: string | null): boolean {
+  if (!renglon || renglon === ticket) return false
+  if (normalizarDespacho(ticket) === null) return true
+  return normalizarDespacho(renglon) !== null && !despachoContradice(renglon, ticket)
+}

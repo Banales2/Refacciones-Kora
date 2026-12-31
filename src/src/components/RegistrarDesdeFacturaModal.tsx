@@ -33,6 +33,7 @@ import SelectCatalogo from './SelectCatalogo'
 import { FechaInput } from './FechaInput'
 import ConfirmarAvanceKm from './ConfirmarAvanceKm'
 import { opcionVale, renderOpcionVale, filtrarVales, normalizar } from './OpcionVale'
+import ValeCancelado from './ValeCancelado'
 import { filtrarTickets } from './OpcionTicket'
 import { opcionVehiculo, renderOpcionVehiculo, sinFiltroLocal, vehiculoLabelCorto } from './OpcionVehiculo'
 import { FOLIO_VALE, FOLIO_VALE_MENSAJE, KM_MAX, limpiarFolioVale, validarKm } from '../lib/validaciones'
@@ -103,15 +104,20 @@ function Formulario({
   const [errores, setErrores] = useState<Record<string, string>>({})
 
   // ── El vale ──
-  // Los que todavía se pueden gastar: sin usar o perdidos. Los cancelados no
-  // llegan; si el papel apareció, primero se le quita la cancelación.
-  const valesQuery = useValesGasolina()
+  // Los que todavía se pueden gastar: sin usar o perdidos. Los cancelados van al
+  // final; si el papel apareció, aquí mismo se les quita la cancelación.
+  const valesQuery = useValesGasolina(true)
   const valesLibres = useMemo(
     () => (valesQuery.data?.data ?? []).filter((v) => v.estado === 'creado' || v.estado === 'perdido'),
     [valesQuery.data],
   )
   const [valeId, setValeId] = useState<string | null>(null)
   const vale = valesLibres.find((v) => String(v.id) === valeId)
+  const valesCancelados = useMemo(
+    () => (valesQuery.data?.data ?? []).filter((v) => v.estado === 'archivado'),
+    [valesQuery.data],
+  )
+  const cancelado = valesCancelados.find((v) => String(v.id) === valeId)
 
   // El vale que tampoco estaba registrado.
   const { user } = useAuth()
@@ -167,7 +173,7 @@ function Formulario({
 
   function elegirVale(id: string | null) {
     setValeId(id)
-    const v = valesLibres.find((x) => String(x.id) === id)
+    const v = [...valesLibres, ...valesCancelados].find((x) => String(x.id) === id)
     if (v) setConductorId(String(v.conductor_id))
   }
 
@@ -181,7 +187,8 @@ function Formulario({
   function validar(): Record<string, string> {
     const e: Record<string, string> = {}
     if (modo === 'existente') {
-      if (!vale) e.vale = 'Elige el vale'
+      if (cancelado) e.vale = 'Está cancelado: quítale la cancelación para usarlo'
+      else if (!vale) e.vale = 'Elige el vale'
       else if (fecha && fecha < vale.fecha) e.fecha = `No puede ser anterior al vale (${formatFecha(vale.fecha)})`
     } else {
       if (!folio.trim()) e.folio = 'Folio requerido'
@@ -241,7 +248,7 @@ function Formulario({
     )
   }
 
-  const opcionesVale = valesLibres.map(opcionVale)
+  const opcionesVale = [...valesLibres, ...valesCancelados].map(opcionVale)
 
   return (
     <Stack gap="sm">
@@ -283,8 +290,9 @@ function Formulario({
             required
             value={valeId}
             onChange={elegirVale}
-            error={errores.vale}
+            error={cancelado || !vale ? errores.vale : undefined}
           />
+          {cancelado && <ValeCancelado key={cancelado.id} vale={cancelado} />}
           <Text size="xs" c="dimmed">
             Se registra solo la recarga: queda señalada como no reportada por el chofer.
           </Text>

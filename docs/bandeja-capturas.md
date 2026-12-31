@@ -154,6 +154,11 @@ borra el dato leído.
   registró con otra. La recarga queda en la unidad elegida y, al guardar, el
   vale se corrige a esa misma (`corregir_vale`), con su registro en la bitácora.
 - Cambiar el número de vale suelta la captura de su vale y la vuelve a buscar.
+- **El vale está cancelado**: la tarjeta lo dice y ahí mismo se le quita la
+  cancelación (`ValeCancelado`), sin ir a la pestaña de vales. Al regresarlo, sus
+  fotos se ligan solas. Lo mismo al elegir un vale cancelado para una recarga en
+  la flota, en la ficha de la unidad o desde la factura. Solo quien puede
+  cancelar ese vale puede regresarlo; a los demás se les dice a quién pedírselo.
 
 ## Permisos
 

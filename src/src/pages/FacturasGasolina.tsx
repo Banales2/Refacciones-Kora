@@ -58,6 +58,7 @@ import {
 } from '../components/OpcionTicket'
 import { FechaInput } from '../components/FechaInput'
 import { ApiError } from '../lib/api'
+import { despachoContradice } from '../lib/despacho'
 import { formatMXN, formatFecha } from '../lib/formato'
 import { usePermisos } from '../hooks/usePermisos'
 
@@ -596,6 +597,13 @@ function CuadreFactura({
                 ? Math.round((r.importe_con_iva - ticket.costo) * 100) / 100
                 : 0
               const otrosLitros = ticket && Math.round(ticket.litros * 1000) !== Math.round(r.cantidad * 1000)
+              const otroDespacho = ticket !== undefined && despachoContradice(r.despacho, ticket.despacho)
+              // El que se habría propuesto si su despacho no dijera otra cosa.
+              const mismosLitrosOtroDespacho = elegida === null && !cerrada
+                ? tickets.find((c) => !usadas.has(c.id)
+                    && Math.round(c.litros * 1000) === Math.round(r.cantidad * 1000)
+                    && despachoContradice(r.despacho, c.despacho))
+                : undefined
               const porImporte = r.sugerido_por === 'importe' && elegida === r.sugerido_ticket_id
               const porDespacho = r.sugerido_por === 'despacho' && elegida === r.sugerido_ticket_id
               const porDespachoAprox = r.sugerido_por === 'despacho_aprox' && elegida === r.sugerido_ticket_id
@@ -712,6 +720,30 @@ function CuadreFactura({
                           Despacho casi igual: ticket {ticket?.despacho ?? '—'} · factura {r.despacho}. Se corrige al conciliar
                         </Badge>
                       </Tooltip>
+                    )}
+                    {otroDespacho && (
+                      <Text size="xs" c="red.7" fw={500} mt={2}>
+                        Otro número de despacho: ticket {ticket.despacho} · factura {r.despacho}.
+                        Puede ser otra carga con los mismos litros; revísalo con el papel.
+                      </Text>
+                    )}
+                    {mismosLitrosOtroDespacho && (
+                      <Text size="xs" c="orange.7" mt={2}>
+                        No se propuso la recarga del {formatFecha(mismosLitrosOtroDespacho.fecha)} de{' '}
+                        {mismosLitrosOtroDespacho.conductor}: tiene los mismos litros, pero su despacho
+                        es {mismosLitrosOtroDespacho.despacho} y el de la factura {r.despacho}.
+                        {esAdmin && (
+                          <Button
+                            size="compact-xs" variant="subtle" ml={4}
+                            onClick={() => {
+                              setEleccion((p) => ({ ...p, [r.id]: mismosLitrosOtroDespacho.id }))
+                              if (conciliar.error) conciliar.reset()
+                            }}
+                          >
+                            Sí es esta
+                          </Button>
+                        )}
+                      </Text>
                     )}
                     {ticket && otrosLitros && (
                       <Text size="xs" c="orange.7" mt={2}>

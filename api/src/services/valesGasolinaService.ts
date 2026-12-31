@@ -154,6 +154,8 @@ export async function restaurar(id: number, soloPropiosDe?: string): Promise<voi
   if (!(await archivadoRepo.restaurar('vales_gasolina', id))) {
     throw new ConflictError(`El vale ${vale.folio} no estaba cancelado`)
   }
+  // Las fotos que lo esperaban en la bandeja se ligan solas, como al registrarlo.
+  await alRegistrarVale(vale)
 }
 
 /**

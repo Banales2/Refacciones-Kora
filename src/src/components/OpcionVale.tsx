@@ -17,6 +17,7 @@ export type OpcionVale = {
   unidad:   string
   placas:   string | null
   perdido:  boolean
+  cancelado: boolean
   /** Todo lo que se puede teclear para encontrarlo, ya en minúsculas y sin acentos. */
   busqueda: string
 }
@@ -42,6 +43,7 @@ export function opcionVale(v: ValeGasolina): OpcionVale {
     unidad,
     placas:  v.placas,
     perdido: v.estado === 'perdido',
+    cancelado: v.estado === 'archivado',
     busqueda: normalizar([v.folio, v.conductor, unidad, v.placas ?? '', v.serie, vehiculoLabelCorto(v)].join(' ')),
   }
 }
@@ -61,7 +63,9 @@ export const renderOpcionVale: SelectProps['renderOption'] = ({ option }) => {
         </Group>
         <Text size="xs" c="dimmed" truncate>{o.chofer} · {o.unidad}</Text>
       </div>
-      {o.perdido ? (
+      {o.cancelado ? (
+        <Badge variant="filled" color="gray" radius="sm" style={{ flexShrink: 0 }}>Cancelado</Badge>
+      ) : o.perdido ? (
         <Badge variant="light" color="red" radius="sm" style={{ flexShrink: 0 }}>Perdido</Badge>
       ) : o.placas ? (
         <Badge variant="light" color="gray" radius="sm" style={{ flexShrink: 0 }}>{o.placas}</Badge>
