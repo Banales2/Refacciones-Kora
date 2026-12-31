@@ -9,6 +9,7 @@
 // medidos de carga a carga, costo por kilómetro, y el desglose de en qué se le
 // ha ido el dinero. Eso es lo que convierte la ficha en un argumento.
 import type { VehiculoRow } from '../../hooks/useVehiculos'
+import { KM_ENTRE_CARGAS_MAX, medirTramos } from '../recargas'
 import type { Mantenimiento } from '../../hooks/useMantenimientos'
 import type { Incidencia } from '../../hooks/useIncidencias'
 import type { PiezaDeVehiculo } from '../../hooks/usePiezasVehiculo'
@@ -43,9 +44,6 @@ export interface DatosVehiculo {
    */
   periodo?:       Periodo
 }
-
-/** Salto de odómetro entre dos cargas que ya no es creíble: es captura errónea. */
-const KM_ENTRE_CARGAS_MAX = 5_000
 
 /**
  * Kilómetros recorridos sumando tramo a tramo, en orden de fecha (en empate, la
@@ -99,35 +97,21 @@ interface Consumo {
 // la recarga de emergencia no cuenta como faltante (va sin vale ni odómetro a
 // propósito) y sus litros se suman al tramo que cierra la siguiente lectura.
 function calcularConsumo(recargas: Recarga[]): Consumo {
-  const orden = [...recargas].sort(
-    (a, b) => a.fecha.localeCompare(b.fecha) || a.id - b.id
-  )
   const c: Consumo = {
     litros: 0, costo: 0, kmMedidos: 0, litrosMedidos: 0,
     rendimiento: null, precioLitro: null, sinVale: 0, sinOdometro: 0,
   }
-  let previa: Recarga | null = null
-  let litrosEmergencia = 0
-  for (const r of orden) {
+  for (const r of recargas) {
     c.litros += r.litros
     c.costo  += r.costo
-    if (r.emergencia) {
-      litrosEmergencia += r.litros
-      continue
-    }
-    const extra = litrosEmergencia
-    litrosEmergencia = 0
+    if (r.emergencia) continue
     if (r.vale_id == null) c.sinVale += 1
-    // 0 es "no se tomó lectura", como en la API: ni cierra ni abre un tramo.
-    if (r.kilometraje == null || !(r.kilometraje > 0)) { c.sinOdometro += 1; continue }
-    if (previa?.kilometraje != null) {
-      const delta = r.kilometraje - previa.kilometraje
-      if (delta > 0 && delta <= KM_ENTRE_CARGAS_MAX && r.litros > 0) {
-        c.kmMedidos    += delta
-        c.litrosMedidos += r.litros + extra
-      }
-    }
-    previa = r
+    if (r.kilometraje == null || !(r.kilometraje > 0)) c.sinOdometro += 1
+  }
+  for (const t of medirTramos(recargas).values()) {
+    if (!t.cuenta) continue
+    c.kmMedidos     += t.km
+    c.litrosMedidos += t.litros
   }
   if (c.litrosMedidos > 0) c.rendimiento = c.kmMedidos / c.litrosMedidos
   if (c.litros > 0)        c.precioLitro = c.costo / c.litros

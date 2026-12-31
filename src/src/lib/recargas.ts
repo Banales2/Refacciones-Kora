@@ -19,46 +19,117 @@ import type { Recarga } from '../hooks/useRecargas'
 // o ese tramo saldría con un rendimiento inflado (el tanque llegó con esos
 // litros de más y la carga normal fue más chica).
 //
-// Devuelve un mapa id → km por litro (null si no se puede calcular: la primera
-// carga, una sin kilometraje, sin litros, o si el kilometraje bajó respecto al
-// anterior).
-export function calcularRendimientos(items: Recarga[]): Map<number, number | null> {
+// Una carga SIN kilometraje corta la cadena: los km de la siguiente incluyen
+// también lo que se quemó de esa, y medirlos solo contra los litros de la última
+// inflaba el rendimiento. Ese tramo no se mide, igual que en el tablero.
+
+/** Salto de odómetro entre dos cargas que ya no es creíble: es captura errónea. */
+export const KM_ENTRE_CARGAS_MAX = 5_000
+
+/** Lo mínimo de una recarga para medirla. */
+export type CargaMedible = Pick<Recarga, 'id' | 'fecha' | 'litros' | 'kilometraje' | 'emergencia'>
+
+/** Los km desde la carga anterior y los litros con que se recorrieron. */
+export interface Tramo {
+  km:     number
+  litros: number
+  /**
+   * Si entra a los promedios. No, si el odómetro no avanzó o saltó más de
+   * KM_ENTRE_CARGAS_MAX: es una lectura mal capturada, no consumo.
+   */
+  cuenta: boolean
+}
+
+/** El tramo que cierra cada recarga (por id). Las que no cierran ninguno no salen. */
+export function medirTramos(items: CargaMedible[]): Map<number, Tramo> {
   const asc = [...items].sort((a, b) => {
     const fa = a.fecha.split('T')[0]
     const fb = b.fecha.split('T')[0]
     return fa === fb ? a.id - b.id : fa.localeCompare(fb)
   })
 
-  const rend = new Map<number, number | null>()
+  const tramos = new Map<number, Tramo>()
   let kmAnterior: number | null = null
   let litrosEmergencia = 0
   for (const r of asc) {
     if (r.emergencia) {
       litrosEmergencia += Number(r.litros)
-      rend.set(r.id, null)
       continue
     }
-    // 0 es "no se tomó lectura", igual que en la API (`kilometraje > 0`): como
-    // referencia, el tramo siguiente se llevaría el odómetro completo.
-    if (r.kilometraje == null || !(Number(r.kilometraje) > 0)) {
-      rend.set(r.id, null)
-      continue
-    }
-    const extra = litrosEmergencia
+    const litros = Number(r.litros) + litrosEmergencia
     litrosEmergencia = 0
-    if (kmAnterior == null) {
-      // La que abre el historial: deja la referencia para la siguiente, que sí
-      // cierra un tramo completo.
-      rend.set(r.id, null)
-      kmAnterior = r.kilometraje
-      continue
+    // 0 es "no se tomó lectura", igual que en la API (`kilometraje > 0`).
+    const lectura = Number(r.kilometraje ?? 0)
+    if (!(lectura > 0)) { kmAnterior = null; continue }
+    if (kmAnterior != null && litros > 0 && lectura >= kmAnterior) {
+      const km = lectura - kmAnterior
+      tramos.set(r.id, { km, litros, cuenta: km > 0 && km <= KM_ENTRE_CARGAS_MAX })
     }
-    const kmRecorridos = r.kilometraje - kmAnterior
-    const litros = Number(r.litros) + extra
-    rend.set(r.id, litros > 0 && kmRecorridos >= 0 ? kmRecorridos / litros : null)
-    kmAnterior = r.kilometraje
+    kmAnterior = lectura
   }
-  return rend
+  return tramos
+}
+
+/** km por litro de cada recarga; null si no cierra un tramo que se pueda medir. */
+export function calcularRendimientos(items: Recarga[]): Map<number, number | null> {
+  const tramos = medirTramos(items)
+  return new Map(items.map((r) => {
+    const t = tramos.get(r.id)
+    return [r.id, t ? t.km / t.litros : null]
+  }))
+}
+
+/** Rendimiento de un conjunto de tramos: km entre litros, sumados. */
+export interface RendimientoMedido {
+  km:     number
+  litros: number
+  /** Cargas que entraron a la cuenta. */
+  cargas: number
+  /** null si ninguna carga se pudo medir. */
+  rendimiento: number | null
+}
+
+export interface RendimientoMes extends RendimientoMedido {
+  /** "2026-12" */
+  key:   string
+  label: string
+}
+
+/**
+ * El promedio de km/L por mes, del más nuevo al más viejo, y el total. Se suman
+ * km y litros y luego se divide: promediar los km/L de cada carga le daría el
+ * mismo peso a un tanque de 20 L que a uno de 400. Cada tramo cuenta en el mes
+ * de la carga que lo cierra.
+ */
+export function rendimientoPorMes(items: CargaMedible[]): {
+  meses: RendimientoMes[]
+  total: RendimientoMedido
+  /** Cargas que no entraron (sin contar la primera ni las de emergencia). */
+  sinMedir: number
+} {
+  const tramos = medirTramos(items)
+  const medir = (rs: CargaMedible[]): RendimientoMedido => {
+    const ts = rs.map((r) => tramos.get(r.id)).filter((t): t is Tramo => !!t?.cuenta)
+    const km = ts.reduce((s, t) => s + t.km, 0)
+    const litros = ts.reduce((s, t) => s + t.litros, 0)
+    return { km, litros, cargas: ts.length, rendimiento: litros > 0 ? km / litros : null }
+  }
+  const porMes = new Map<string, CargaMedible[]>()
+  for (const r of items) {
+    const key = r.fecha.slice(0, 7)
+    porMes.set(key, [...(porMes.get(key) ?? []), r])
+  }
+  const total = medir(items)
+  const normales = items.filter((r) => !r.emergencia).length
+  return {
+    meses: [...porMes.entries()]
+      .sort((a, b) => b[0].localeCompare(a[0]))
+      .map(([key, rs]) => ({
+        key, label: `${MESES[Number(key.slice(5, 7)) - 1]} ${key.slice(0, 4)}`, ...medir(rs),
+      })),
+    total,
+    sinMedir: Math.max(0, normales - 1 - total.cargas),
+  }
 }
 
 const MESES = [

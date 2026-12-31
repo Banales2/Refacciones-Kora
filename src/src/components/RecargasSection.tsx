@@ -37,6 +37,7 @@ import { AlertaKmRecarga, referenciaKm, useKmFueraDeOrden, useUltimaRecarga } fr
 import { formatLitros as fmtLitros } from '../lib/formato'
 import { usePermisos } from '../hooks/usePermisos'
 import { agrupar, calcularRendimientos } from '../lib/recargas'
+import RendimientoMensual from './RendimientoMensual'
 import { GASOLINAS, esGasolina, familiaCombustible } from '../lib/combustible'
 
 function formatMXN(n: number) {
@@ -980,6 +981,7 @@ export default function RecargasSection({
         </Center>
       ) : (
         <Stack gap="sm">
+          <RendimientoMensual recargas={items} />
           <Accordion variant="separated" value={anioVisible} onChange={setAnioAbierto}>
             {anios.map((a) => (
               <Accordion.Item key={a.key} value={a.key}>
